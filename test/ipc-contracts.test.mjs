@@ -47,7 +47,10 @@ async function makeManager() {
 
 // ---------- C01/C02：IPC 只读推荐不切号，且返回体不含 token ----------
 
-async function exchange(directory, request, { timeout = 8000 } = {}) {
+const STARTUP_TIMEOUT_MS = process.env.CI ? 30_000 : 15_000;
+const RPC_TIMEOUT_MS = process.env.CI ? 12_000 : 8_000;
+
+async function exchange(directory, request, { timeout = RPC_TIMEOUT_MS } = {}) {
   const platform = getPlatform();
   const endpoint = platform.getIpcEndpoint(directory);
   const authToken = await platform.readIpcAuthToken(directory);
@@ -75,7 +78,7 @@ async function startBackend(directory) {
   ], { stdio: ['ignore', 'ignore', 'pipe'], env:{...process.env,GRAVITYBOX_PROBE_LS:'false'} });
   let stderr = '';
   child.stderr.on('data', bytes => { stderr += String(bytes); });
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + STARTUP_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
       const reply = JSON.parse((await exchange(directory, { command: 'status', includeTasks: false })).split('\n')[0]);
@@ -83,8 +86,9 @@ async function startBackend(directory) {
     } catch {}
     await sleep(80);
   }
+  const exitInfo = `exitCode=${child.exitCode}, signal=${child.signalCode}`;
   child.kill();
-  throw new Error(`后台未在时限内启动: ${stderr.slice(0, 400)}`);
+  throw new Error(`后台未在时限内启动 (${exitInfo}): ${stderr.slice(0, 400)}`);
 }
 
 test('C01/C02: auto_switch_best 默认只读、execute 需确认，IPC 响应不含任何 token', async () => {
@@ -178,7 +182,10 @@ test('幂等性保留所有业务id，传输requestId可变，异目标必须冲
 describeContractGroup("IPC 契约 · v090-engines", { concurrency: false }, async () => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function until(fn, timeoutMs = 6000) {
+const ENGINE_UNTIL_TIMEOUT_MS = process.env.CI ? 20_000 : 8_000;
+const ENGINE_RPC_TIMEOUT_MS = process.env.CI ? 10_000 : 4_000;
+
+async function until(fn, timeoutMs = ENGINE_UNTIL_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const val = await fn();
@@ -196,7 +203,7 @@ async function rpc(directory, payload) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(endpoint);
     let value = '';
-    socket.setTimeout(4000, () => {
+    socket.setTimeout(ENGINE_RPC_TIMEOUT_MS, () => {
       socket.destroy();
       reject(new Error('IPC 超时'));
     });
@@ -525,7 +532,7 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
       } catch {
         return false;
       }
-    }, 15000);
+    }, process.env.CI ? 30_000 : 15_000);
 
     const initialStatus = await rpc(dir, { command: 'status' });
     assert.equal(initialStatus.ok, true);

@@ -312,9 +312,10 @@ async function main() {
       GRAVITYBOX_SKIP_REPO_PRIVACY_TEST: '1',
       ...(shouldVerifyLatestVendor ? { GRAVITYBOX_SKIP_VENDOR_PROVENANCE_TEST: '1' } : {}),
     };
+    const isMac = process.platform === 'darwin';
     const testArgs = process.platform === 'win32'
       ? [join(root, 'tools/run-tests.mjs'), '--win']
-      : [join(root, 'tools/run-tests.mjs')];
+      : (isMac ? [join(root, 'tools/run-tests.mjs'), '--fast'] : [join(root, 'tools/run-tests.mjs')]);
     if (process.platform === 'win32' && nativePromise) {
       await nativePromise;
     }
@@ -322,15 +323,18 @@ async function main() {
       privacyPromise,
       ...(process.platform === 'win32' ? [] : [nativePromise]),
       step('单元与集成', process.execPath, testArgs, { env: unitTestEnv }),
-      step('浏览器回归', process.execPath, [join(root, 'test/browser.mjs')]),
+      ...(isMac ? [] : [step('浏览器回归', process.execPath, [join(root, 'test/browser.mjs')])]),
       runDictionaryGates(),
     ];
-    if (process.platform !== 'win32') {
-      parallelChecks.splice(2, 0, step('UI测试类型检查', process.execPath, [join(root, 'tools/native-build.mjs'), '--typecheck', '--ui-test']));
-    }
     const settled = await Promise.allSettled(parallelChecks);
     const failed = settled.find(item => item.status === 'rejected');
     if (failed) throw failed.reason;
+    if (isMac) {
+      // 避免低核 macOS runner 上多路 swiftc 与无头浏览器争抢 CPU 导致超时
+      await step('UI测试类型检查', process.execPath, [join(root, 'tools/native-build.mjs'), '--typecheck', '--ui-test']);
+      await step('原生单测', process.execPath, [join(root, 'tools/run-tests.mjs'), '--native'], { env: unitTestEnv });
+      await step('浏览器回归', process.execPath, [join(root, 'test/browser.mjs')]);
+    }
   }
 
   for (const historical of scope.historicalUnverified) {

@@ -9,13 +9,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPlatform } from '../dist/platform/index.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function until(fn) { const deadline = Date.now() + 12000; while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(30); } throw new Error('测试等待超时'); }
+const STARTUP_TIMEOUT_MS = process.env.CI ? 30_000 : 15_000;
+const RPC_TIMEOUT_MS = process.env.CI ? 12_000 : 8_000;
+async function until(fn, timeoutMs = STARTUP_TIMEOUT_MS) { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { const value = await fn(); if (value) return value; await sleep(30); } throw new Error('测试等待超时'); }
 async function rpc(directory, payload) {
  const platform = getPlatform();
  const endpoint = platform.getIpcEndpoint(directory);
  const authToken = await platform.readIpcAuthToken(directory);
  const body = authToken && !('authToken' in payload) ? { ...payload, authToken } : payload;
- return new Promise((resolve, reject) => { const socket = createConnection(endpoint); let value = ''; socket.setTimeout(8000, () => { socket.destroy(); reject(new Error('IPC 超时')); }); socket.on('connect', () => socket.write(JSON.stringify(body) + '\n')); socket.on('error', reject); socket.on('data', chunk => { value += chunk; if (value.includes('\n')) { socket.end(); resolve(JSON.parse(value.split('\n')[0])); } }); });
+ return new Promise((resolve, reject) => { const socket = createConnection(endpoint); let value = ''; socket.setTimeout(RPC_TIMEOUT_MS, () => { socket.destroy(); reject(new Error('IPC 超时')); }); socket.on('connect', () => socket.write(JSON.stringify(body) + '\n')); socket.on('error', reject); socket.on('data', chunk => { value += chunk; if (value.includes('\n')) { socket.end(); resolve(JSON.parse(value.split('\n')[0])); } }); });
 }
 
 test('真实后台加载个人覆盖并拒绝已撤下的在线补译和编辑入口',async()=>{
