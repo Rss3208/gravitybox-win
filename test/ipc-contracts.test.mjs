@@ -53,7 +53,7 @@ const RPC_TIMEOUT_MS = process.env.CI ? 12_000 : 8_000;
 async function exchange(directory, request, { timeout = RPC_TIMEOUT_MS } = {}) {
   const platform = getPlatform();
   const endpoint = platform.getIpcEndpoint(directory);
-  const authToken = await platform.readIpcAuthToken(directory);
+  const authToken = await platform.readIpcAuthToken?.(directory);
   const body = authToken && !('authToken' in request) ? { ...request, authToken } : request;
   return new Promise((resolve, reject) => {
     const socket = createConnection(endpoint);
@@ -198,7 +198,7 @@ async function until(fn, timeoutMs = ENGINE_UNTIL_TIMEOUT_MS) {
 async function rpc(directory, payload) {
   const platform = getPlatform();
   const endpoint = platform.getIpcEndpoint(directory);
-  const authToken = await platform.readIpcAuthToken(directory);
+  const authToken = await platform.readIpcAuthToken?.(directory);
   const body = authToken && !('authToken' in payload) ? { ...payload, authToken } : payload;
   return new Promise((resolve, reject) => {
     const socket = createConnection(endpoint);

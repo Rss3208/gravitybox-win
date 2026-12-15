@@ -15,7 +15,7 @@ async function until(fn, timeoutMs = STARTUP_TIMEOUT_MS) { const deadline = Date
 async function rpc(directory, payload) {
  const platform = getPlatform();
  const endpoint = platform.getIpcEndpoint(directory);
- const authToken = await platform.readIpcAuthToken(directory);
+ const authToken = await platform.readIpcAuthToken?.(directory);
  const body = authToken && !('authToken' in payload) ? { ...payload, authToken } : payload;
  return new Promise((resolve, reject) => { const socket = createConnection(endpoint); let value = ''; socket.setTimeout(RPC_TIMEOUT_MS, () => { socket.destroy(); reject(new Error('IPC 超时')); }); socket.on('connect', () => socket.write(JSON.stringify(body) + '\n')); socket.on('error', reject); socket.on('data', chunk => { value += chunk; if (value.includes('\n')) { socket.end(); resolve(JSON.parse(value.split('\n')[0])); } }); });
 }

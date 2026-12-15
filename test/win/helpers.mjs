@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -7,7 +8,13 @@ import { createHash } from 'node:crypto';
  * 创建带中文字符与空格路径的隔离测试沙箱（验证 NFR-008 全链路 CJK + 空格路径兼容性）。
  */
 export async function createWinTestSandbox(prefix = 'gb-win-', options = {}) {
-  const baseTmp = await mkdtemp(join(tmpdir(), prefix));
+  const rawTmp = await mkdtemp(join(tmpdir(), prefix));
+  let baseTmp = rawTmp;
+  if (process.platform === 'win32') {
+    try {
+      baseTmp = realpathSync.native(rawTmp);
+    } catch {}
+  }
   const cjkSegment = options.cjkSegment ?? '测试 用户';
   const spaceSegment = options.spaceSegment ?? 'GravityBox 沙箱';
   const homeDir = join(baseTmp, cjkSegment);
