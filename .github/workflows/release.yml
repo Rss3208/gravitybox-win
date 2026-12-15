@@ -103,8 +103,8 @@ jobs:
           node tools/check-docs.mjs --source-only
           npm run build
           node tools/sync-pricing-feed.mjs
-          node tools/run-tests.mjs --win
           dotnet test native-win/GravityBox.sln -c Release
+          node tools/run-tests.mjs --win
           node tools/verify.mjs --dict-only --no-vendor
 
       - name: Package Windows Installer & Portable ZIP
