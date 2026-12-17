@@ -20,10 +20,16 @@ export const SUPPORTED_BUNDLES = new Map<string, string | readonly string[]>([
   ['2.32.1', '4c0a1ff5659e7dd92e6ad249a386c0dbce2c8e94b88522a2f366ff20b397081e'],
   ['2.32.2', '4c0a1ff5659e7dd92e6ad249a386c0dbce2c8e94b88522a2f366ff20b397081e'],
   ['2.33.0', 'f066a497c9c61198394cb3218e42ff61d85b03910d81282589c3ef066905f347'],
+  ['2.34.0', 'd52ce739c15044c02a32e1b9df62bfe39dd8164c70a2ab783540e6ed5e070251'],
+  ['2.35.2', '494f0599aa61a7fa97eea7d5d7ab6cd14ddf05866a0bfb0c709a2d75ddfcb58c'],
+  ['2.36.0', '8308222d320d1fc27088a886e94e10ff5866ac0ecffd3a4cef07c3c2837eeb55'],
+  ['2.38.0', '5c455c02c5337713c3985d452f9b6bf7a476c07af6baf57f826097d41ea4dbd3'],
+  ['2.40.0', 'a6b3efbc4b393dcf85219a31d66e27cedc233cfc83312e1e9765db76b4fb37e8'],
 ]);
-/** 跨平台实机已验真官方 main.js 指纹补充表（含 Windows 2.34.0 等独立构建版本）。 */
+/** 跨平台实机已验真官方 main.js 指纹补充表（含 Windows 独立构建版本）。 */
 export const PLATFORM_VERIFIED_BUNDLES = new Map<string, readonly string[]>([
   ['2.34.0', ['d52ce739c15044c02a32e1b9df62bfe39dd8164c70a2ab783540e6ed5e070251']],
+  ['2.39.0', ['e7d4992fa2388334a410049d29fc81c5bde46bfb22c9da3bbec53568c87b51a0']],
 ]);
 export const VERIFIED_VERSIONS = new Set([
   ...SUPPORTED_BUNDLES.keys(),
@@ -53,6 +59,8 @@ export function isVerifiedBundleHash(version?: string, sha256?: string): boolean
 
 export const normalizeText = (text: string): string => text.replace(/\s+/g, ' ').trim();
 export const foldDictionaryKey = (text: string): string => normalizeText(text).toLowerCase().replace(/[\u2018\u2019]/g, "'");
+export const SINGLE_LOWER_IDENTIFIER_RE = /^[a-z][a-z0-9_-]*$/;
+export const allowsFoldedDictionaryLookup = (text: string): boolean => !SINGLE_LOWER_IDENTIFIER_RE.test(normalizeText(text));
 
 function fetchLoopbackBytes(
   url: string,
