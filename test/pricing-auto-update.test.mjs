@@ -7,6 +7,7 @@ import {
   applyStagedNewModels,
   applyVerifiedPriceUpdate,
   buildAutoStagedAliases,
+  buildExtractionCacheKey,
   buildMarkdownFallbackUrl,
   bumpCatalogVersion,
   detectBlockedOrEmptyPage,
@@ -15,11 +16,14 @@ import {
   extractCleanPricingText,
   extractPricesWithGemini,
   hasSemanticCatalogChanges,
+  isStaleExpiredPromoQuote,
   normalizeUpstreamModelKey,
   parseAntigravityHostModels,
   parseLiteLlmRates,
   parseOpenRouterRates,
   runAutoUpdatePricing,
+  stripVolatileSummaryLines,
+  syncActiveModelsWithHostCatalog,
   verifyOfficialEvidence,
   verifyOfficialPromoEvidence,
   verifyOfficialTierEvidence,
@@ -217,6 +221,65 @@ test('共识门禁：双源一致放行 green，分歧/孤证/越界波动/未�
     nowMs: Date.parse('2026-11-19T02:00:00Z'),
   });
   assert.equal(neonScheduledExpected.status, 'unchanged');
+});
+
+test('官网仍展示已过期促销价（Issue #48）：忽略过期促销报价，不再每日误报漂移黄灯', () => {
+  const carbonEntry = {
+    model: 'gemini-4-carbon',
+    input: 4,
+    output: 20,
+    cached: 0.2,
+    provenance: { validFrom: '2026-12-01T00:00:00Z', validUntil: null },
+    intervals: [
+      { model: 'gemini-4-carbon', validFrom: null, validUntil: '2026-11-30T23:59:59Z', input: 2, output: 10, cached: 0.1 },
+      { model: 'gemini-4-carbon', validFrom: '2026-12-01T00:00:00Z', validUntil: null, input: 4, output: 20, cached: 0.2 },
+    ],
+  };
+  const stalePromoOfficial = {
+    officialModelName: 'Gemini 4 Carbon',
+    inputPer1M: 2,
+    outputPer1M: 10,
+    cachedPer1M: 0.1,
+    promoValidUntil: '2026-11-30',
+    confidence: 'high',
+    evidenceQuote: 'Gemini 4 Carbon* through November 30, 2026 $2 $10 $0.1',
+  };
+  const litellm = { input: 4, output: 20, cached: 0.2 };
+  const afterGrace = Date.parse('2026-12-04T12:00:00Z');
+
+  assert.equal(isStaleExpiredPromoQuote({ entry: carbonEntry, official: stalePromoOfficial, nowMs: afterGrace }), true);
+  const settled = evaluateModelConsensus({ key: 'gemini-4-carbon', localEntry: carbonEntry, official: stalePromoOfficial, litellm, nowMs: afterGrace });
+  assert.equal(settled.status, 'unchanged');
+  assert.equal(settled.officialStalePromo, true);
+
+  // 过渡宽限期内（72h）保持原有人工复核行为，不被本规则吞掉
+  const inGrace = Date.parse('2026-12-02T12:00:00Z');
+  assert.equal(isStaleExpiredPromoQuote({ entry: carbonEntry, official: stalePromoOfficial, nowMs: inGrace }), false);
+  assert.equal(evaluateModelConsensus({ key: 'gemini-4-carbon', localEntry: carbonEntry, official: stalePromoOfficial, litellm, nowMs: inGrace }).status, 'yellow');
+
+  // 促销尚未到期时，官网价格与本地不符仍需告警
+  assert.equal(isStaleExpiredPromoQuote({ entry: carbonEntry, official: stalePromoOfficial, nowMs: Date.parse('2026-11-20T00:00:00Z') }), false);
+
+  // 官网报价既不等于已过期区间也不等于当前价：真实漂移仍须黄灯
+  const drift = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: carbonEntry,
+    official: { ...stalePromoOfficial, inputPer1M: 3, outputPer1M: 15, cachedPer1M: 0.15 },
+    litellm,
+    nowMs: afterGrace,
+  });
+  assert.equal(drift.status === 'unchanged', false);
+
+  // 忽略过期促销价后，LiteLLM 若仍偏离本地当前价，依旧黄灯并给出明确原因
+  const litellmDrift = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: carbonEntry,
+    official: stalePromoOfficial,
+    litellm: { input: 5, output: 25, cached: 0.25 },
+    nowMs: afterGrace,
+  });
+  assert.equal(litellmDrift.status, 'yellow');
+  assert.ok(litellmDrift.reasons.some((r) => r.includes('已过期促销价')));
 });
 
 test('安全增量写入：不篡改历史区间、保持英文 provenance 无中文残留并正确递增 -rN 版本号', () => {
@@ -696,6 +759,7 @@ test('新模型自动预入库门禁与 PR 草案生成：双源共识自动写 
     'gemini-5-nova-tiered-medium': 'gemini-5-nova',
     'gemini-5-nova-tiered-high': 'gemini-5-nova',
     'gemini-5-nova-tiered-xhigh': 'gemini-5-nova',
+    'gemini-5-nova-tiered-extra': 'gemini-5-nova',
     'gemini-5-nova-tiered-extra-high': 'gemini-5-nova',
   });
   assert.deepEqual(buildAutoStagedAliases('claude-sonnet-6-0'), {});
@@ -2090,7 +2154,7 @@ test('长上下文单阶梯与限时促销规则：LiteLLM 解析、原文锚定
   assert.ok(applyStagedNewModels);
 });
 
-test('Gemini 提取默认使用 gemini-3.8-flash + low thinkingLevel 并在汇总中统计 usageMetadata', async (t) => {
+test('Gemini 提取默认使用 gemini-4-hydrogen + low thinkingLevel 并在汇总中统计 usageMetadata', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-auto-pricing-usage-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const catalogPath = join(dir, 'model-catalog.json');
@@ -2186,10 +2250,11 @@ test('Gemini 提取默认使用 gemini-3.8-flash + low thinkingLevel 并在汇�
     },
   });
 
-  assert.match(capturedEndpoint, /\/models\/gemini-3\.8-flash:generateContent$/);
+  assert.match(capturedEndpoint, /\/models\/gemini-4-hydrogen:generateContent$/);
   assert.equal(capturedBody?.generationConfig?.thinkingConfig?.thinkingLevel, 'low');
-  assert.match(report.summaryMarkdown, /`gemini-3\.8-flash`/);
+  assert.match(report.summaryMarkdown, /`gemini-4-hydrogen`/);
   assert.match(report.summaryMarkdown, /tokens: in=1,200 thoughts=150 out=80 total=1,430/);
+  assert.match(capturedBody?.contents?.[0]?.parts?.[0]?.text ?? '', /Today's date is 2026-11-20 \(UTC\)/);
 });
 
 test('CSR 空壳定价页自动回退抓取同路径 .md 并归类为 Google 厂商', async (t) => {
@@ -2301,5 +2366,868 @@ test('CSR 空壳定价页自动回退抓取同路径 .md 并归类为 Google 厂
   assert.deepEqual(report.pageAlerts, []);
   assert.ok(requestedUrls.includes('https://aistudio.google.com/docs/pricing.md'));
   assert.match(report.summaryMarkdown, /\| Google \| `200` \| Parsed \(1 models\) \| https:\/\/aistudio\.google\.com\/docs\/pricing\.md \|/);
+});
+
+test('P1-15: 2 位数版本别名生成、预入库优先采用上游上下文窗口、同日 validFrom>=todayStartIso 就地更新防倒挂区间', () => {
+  // 1) 2 位数 Gemini 代号自动生成预入库别名
+  const aliases10 = buildAutoStagedAliases('gemini-10-nova');
+  assert.equal(aliases10['gemini-pro-orchestrator-nova'], 'gemini-10-nova');
+  assert.equal(aliases10['gemini-10-nova-tiered-high'], 'gemini-10-nova');
+  const aliases12 = buildAutoStagedAliases('gemini-12.5-aurora');
+  assert.equal(aliases12['Orchestrator (Aurora)'], 'gemini-12.5-aurora');
+
+  // 2) LiteLLM / OpenRouter 提取 contextWindow 并穿透到 applyStagedNewModels
+  const ltMap = parseLiteLlmRates({
+    'gemini/gemini-10-nova': {
+      input_cost_per_token: 2e-6,
+      output_cost_per_token: 10e-6,
+      cache_read_input_token_cost: 0.2e-6,
+      max_input_tokens: 4_000_000,
+    },
+  });
+  const orMap = parseOpenRouterRates({
+    data: [
+      {
+        id: 'openai/o10-mini',
+        context_length: 1_048_576,
+        pricing: { prompt: '0.000001', completion: '0.000004', input_cache_read: '0.0000001' },
+      },
+    ],
+  });
+  assert.equal(ltMap.get('gemini-10-nova')?.contextWindow, 4_000_000);
+  assert.equal(orMap.get('o10-mini')?.contextWindow, 1_048_576);
+
+  const nowMs = Date.parse('2026-11-22T12:00:00Z');
+  const staged = evaluateNewModelStagingCandidate({
+    id: 'gemini-10-nova',
+    vendor: 'Google',
+    url: 'https://cloud.google.com/vertex-ai/generative-ai/pricing',
+    official: {
+      officialModelName: 'Gemini 10 Nova',
+      inputPer1M: 2.0,
+      outputPer1M: 10.0,
+      cachedPer1M: 0.2,
+      confidence: 'high',
+      evidenceVerified: true,
+    },
+    litellm: ltMap.get('gemini-10-nova'),
+    nowMs,
+  });
+  assert.equal(staged.stageable, true);
+  assert.equal(staged.contextWindow, 4_000_000);
+
+  const catalog = { names: {}, capacities: {}, prices: {}, aliases: {}, feedModels: [] };
+  applyStagedNewModels(catalog, [staged], nowMs);
+  assert.equal(catalog.capacities['gemini-10-nova'], 200_000, 'IT-03/CE-01: 预入库必须将第三方 4M 上下文窗口封顶至 Antigravity 宿主 200K 上限');
+
+  // 3) applyVerifiedPriceUpdate: 无 intervals 但 baseProv.validFrom >= todayStartIso 时就地更新，禁止产生 validFrom > validUntil 倒挂区间
+  const sameDayNoIvCatalog = {
+    prices: {
+      'gemini-10-nova': {
+        model: 'gemini-10-nova',
+        input: 2.0,
+        output: 10.0,
+        cached: 0.2,
+        provenance: {
+          validFrom: '2026-11-22T06:00:00Z',
+          validUntil: null,
+          verification: 'confirmed',
+        },
+      },
+    },
+    pricingVersion: '2026-11-22',
+  };
+  applyVerifiedPriceUpdate(
+    sameDayNoIvCatalog,
+    'gemini-10-nova',
+    { input: 1.8, output: 9.0, cached: 0.18 },
+    nowMs,
+    { bumpVersion: false }
+  );
+  const noIvList = sameDayNoIvCatalog.prices['gemini-10-nova'].intervals;
+  assert.equal(noIvList.length, 1, '同日生效条目无 intervals 时应就地更新而非拆分倒挂区间');
+  assert.equal(noIvList[0].validFrom, '2026-11-22T06:00:00Z');
+  assert.equal(noIvList[0].validUntil, null);
+  assert.equal(noIvList[0].input, 1.8);
+
+  // 4) applyVerifiedPriceUpdate: 已有 intervals 且 activeIv.validFrom >= todayStartIso（非精确等于 00:00:00Z）时同样就地更新
+  const sameDayWithIvCatalog = {
+    prices: {
+      'gemini-10-nova': {
+        model: 'gemini-10-nova',
+        input: 2.0,
+        output: 10.0,
+        cached: 0.2,
+        intervals: [
+          {
+            model: 'gemini-10-nova',
+            validFrom: null,
+            validUntil: '2026-11-21T23:59:59Z',
+            input: 2.5,
+            output: 12.0,
+            cached: 0.25,
+          },
+          {
+            model: 'gemini-10-nova',
+            validFrom: '2026-11-22T08:00:00Z',
+            validUntil: null,
+            input: 2.0,
+            output: 10.0,
+            cached: 0.2,
+          },
+        ],
+      },
+    },
+    pricingVersion: '2026-11-22',
+  };
+  applyVerifiedPriceUpdate(
+    sameDayWithIvCatalog,
+    'gemini-10-nova',
+    { input: 1.75, output: 8.75, cached: 0.175 },
+    nowMs,
+    { bumpVersion: false }
+  );
+  const withIvList = sameDayWithIvCatalog.prices['gemini-10-nova'].intervals;
+  assert.equal(withIvList.length, 2, '同日稍晚 validFrom 的活跃区间应就地更新，不得新增第 3 段导致前段 validUntil 倒挂');
+  assert.equal(withIvList[1].validFrom, '2026-11-22T08:00:00Z');
+  assert.equal(withIvList[1].validUntil, null);
+  assert.equal(withIvList[1].input, 1.75);
+});
+
+test('P2-3: anchor_missing 触发 .md 回退并独立容错，collectExpiringIntervals 按 key+validUntil 去重', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-p2-3-md-fallback-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const catalogPath = join(dir, 'model-catalog.json');
+  const feedPath = join(dir, 'pricing-feed.json');
+  const reportPath = join(dir, 'report.json');
+  const nowMs = Date.parse('2026-11-22T12:00:00Z');
+
+  // 顶层与 intervals[0] 含相同 validUntil，验证去重后仅告警 1 条
+  const catalog = {
+    schema: 1,
+    names: { 'gemini-3.6-flash': 'Gemini 3.6 Flash' },
+    capacities: { 'gemini-3.6-flash': 1_000_000 },
+    aliases: {},
+    activeModels: ['gemini-3.6-flash'],
+    feedModels: ['gemini-3.6-flash'],
+    pricingVersion: '2026-11-20',
+    pricingUpdatedAt: '2026-11-20T00:00:00Z',
+    prices: {
+      'gemini-3.6-flash': {
+        model: 'gemini-3.6-flash',
+        input: 0.75,
+        output: 3.75,
+        cached: 0.075,
+        validUntil: '2026-11-25T23:59:59Z',
+        provenance: {
+          sourceUrl: 'https://aistudio.google.com/docs/pricing',
+          platform: 'Google AI Studio',
+          validUntil: '2026-11-25T23:59:59Z',
+          verification: 'confirmed',
+        },
+        intervals: [
+          {
+            model: 'gemini-3.6-flash',
+            validFrom: null,
+            validUntil: '2026-11-25T23:59:59Z',
+            input: 0.75,
+            output: 3.75,
+            cached: 0.075,
+          },
+        ],
+      },
+    },
+  };
+  await writeFile(catalogPath, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+
+  // 1) 主页内容 >= 250 字符但缺失关键词锚点（anchor_missing），且 .md 回退请求抛错 -> 独立 try/catch 保留原 anchor_missing 告警
+  const requested = [];
+  const report = await runAutoUpdatePricing({
+    catalogPath,
+    feedPath,
+    reportPath,
+    dryRun: true,
+    nowMs,
+    geminiApiKey: '',
+    fetchImpl: async (url) => {
+      const target = String(url);
+      requested.push(target);
+      if (target === 'https://aistudio.google.com/docs/pricing') {
+        return new Response(`<html><body><main>${'Welcome to developer portal navigation menu. '.repeat(12)}</main></body></html>`, { status: 200 });
+      }
+      if (target === 'https://aistudio.google.com/docs/pricing.md') {
+        throw new Error('simulated md fallback network failure');
+      }
+      if (target.includes('litellm')) return new Response(JSON.stringify({}), { status: 200 });
+      if (target.includes('openrouter')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response('', { status: 404 });
+    },
+  });
+
+  assert.ok(requested.includes('https://aistudio.google.com/docs/pricing.md'), 'anchor_missing 应触发 .md 回退探测');
+  assert.ok(report.pageAlerts.some((msg) => msg.includes('anchor_missing')), '.md 回退抛错不得掩盖原始 anchor_missing 告警');
+  assert.equal(report.expiring.length, 1, '顶层与 intervals 重复的同 key+validUntil 应去重为 1 条');
+});
+
+test('syncActiveModelsWithHostCatalog: 依据官网 models.md 自动移出转入仅 Enterprise 的模型并保留历史单价，同时防空表误清空', async (t) => {
+  const modelsMd = `
+## Reasoning model
+| Model | Free & Google AI Plus | Google AI Pro | Google AI Ultra | Enterprise |
+| --- | --- | --- | --- | --- |
+| [Gemini 4 Neon](/blog/gemini-4-neon) | ❌ | ✅ | ✅ | ✅ |
+| [Gemini 4 Carbon](/blog/gemini-4-carbon) | ❌ | ✅ | ✅ | ✅ |
+| [Gemini 4 Hydrogen](/blog/gemini-4-hydrogen) | ✅ | ✅ | ✅ | ✅ |
+| [Gemini 4 Argon](/blog/gemini-4-argon) | ❌ | ❌ | ❌ | ✅ |
+| [Gemini 3.8 Flash](/blog/gemini-3-8-flash) | ❌ | ❌ | ❌ | ✅ |
+`;
+  const parsedHost = parseAntigravityHostModels(modelsMd, '');
+
+  const catalog = {
+    schema: 1,
+    names: {
+      'gemini-4-neon': 'Gemini 4 Neon',
+      'gemini-4-carbon': 'Gemini 4 Carbon',
+      'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+      'gemini-4-argon': 'Gemini 4 Argon',
+      'gemini-3.8-flash': 'Gemini 3.8 Flash',
+    },
+    prices: {
+      'gemini-4-neon': { model: 'gemini-4-neon', input: 3, output: 15, cached: 0.15, provenance: { verification: 'confirmed' } },
+      'gemini-4-carbon': { model: 'gemini-4-carbon', input: 4, output: 20, cached: 0.2, provenance: { verification: 'confirmed' } },
+      'gemini-4-hydrogen': { model: 'gemini-4-hydrogen', input: 1.5, output: 7.5, cached: 0.075, provenance: { verification: 'confirmed' } },
+      'gemini-4-argon': { model: 'gemini-4-argon', input: 4, output: 20, cached: 0.2, provenance: { verification: 'confirmed' } },
+      'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 0.75, output: 3.75, cached: 0.075, provenance: { verification: 'confirmed' } },
+    },
+    aliases: {},
+    activeModels: ['gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash'],
+    feedModels: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash'],
+    pricingVersion: '2026-11-30',
+    pricingUpdatedAt: '2026-11-30T00:00:00Z',
+  };
+
+  // 1) 移出仅 Enterprise 的 argon/3.8-flash，提升已定价且恢复消费级在售的 neon/hydrogen，绝不删除 prices/feedModels
+  const synced = syncActiveModelsWithHostCatalog(catalog, parsedHost);
+  assert.equal(synced.changed, true);
+  assert.deepEqual(synced.removed, ['gemini-4-argon', 'gemini-3.8-flash']);
+  assert.deepEqual(synced.added, ['gemini-4-neon', 'gemini-4-hydrogen']);
+  assert.deepEqual(catalog.activeModels, ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen']);
+  assert.ok(catalog.prices['gemini-4-argon'], '历史单价不得被删除');
+  assert.ok(catalog.prices['gemini-3.8-flash'], '历史单价不得被删除');
+  assert.ok(catalog.feedModels.includes('gemini-4-argon'));
+  assert.ok(catalog.feedModels.includes('gemini-3.8-flash'));
+
+  // 2) 安全护栏：consumerKeys 少于 2 项时不得误清空 activeModels
+  const sparseHost = { models: new Map(), keys: new Set(['gemini-4-neon']), consumerKeys: new Set(['gemini-4-neon']) };
+  const skipped = syncActiveModelsWithHostCatalog(catalog, sparseHost);
+  assert.equal(skipped.changed, false);
+  assert.deepEqual(catalog.activeModels, ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen']);
+
+  // 3) 端到端 runAutoUpdatePricing：仅发生 activeModels 退市变化时自动写入并判定 green_auto_merge
+  const dir = await mkdtemp(join(tmpdir(), 'gb-active-retire-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const catalogPath = join(dir, 'model-catalog.json');
+  const feedPath = join(dir, 'pricing-feed.json');
+  const reportPath = join(dir, 'report.json');
+  const e2eCatalog = {
+    ...catalog,
+    activeModels: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash'],
+  };
+  await writeFile(catalogPath, JSON.stringify(e2eCatalog, null, 2) + '\n', 'utf8');
+
+  const report = await runAutoUpdatePricing({
+    write: true,
+    filterByAntigravityHost: true,
+    nowMs: Date.parse('2026-12-01T06:50:00Z'),
+    catalogPath,
+    feedPath,
+    reportPath,
+    geminiApiKey: 'test-fake-key',
+    fetchImpl: async (url) => {
+      const target = String(url);
+      if (target.includes('antigravity.google/docs/models.md')) return new Response(modelsMd, { status: 200 });
+      if (target.includes('antigravity.google/docs/enterprise.md')) {
+        return new Response('## Supported models\n| Model | ID | Enterprise |\n| --- | --- | --- |\n', { status: 200 });
+      }
+      if (target.includes('cloud.google.com')) {
+        return new Response(
+          '<html><body><h1>Google Cloud Vertex AI Model Garden Pricing</h1>' +
+            '<p>Standard pay-as-you-go Global API text token pricing per 1 million tokens in USD for Gemini models.</p>' +
+            '<table><tr><td>Gemini 4 Neon</td><td>$3.00</td><td>$15.00</td><td>$0.15</td></tr>' +
+            '<tr><td>Gemini 4 Carbon</td><td>$4.00</td><td>$20.00</td><td>$0.20</td></tr>' +
+            '<tr><td>Gemini 4 Hydrogen</td><td>$1.50</td><td>$7.50</td><td>$0.075</td></tr></table>' +
+            '<p>All listed prices apply to standard global pay-as-you-go text endpoints in USD.</p></body></html>',
+          { status: 200 }
+        );
+      }
+      if (target.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                parts: [{
+                  text: JSON.stringify({
+                    pageParsedOk: true,
+                    models: [
+                      { catalogKey: 'gemini-4-neon', officialModelName: 'Gemini 4 Neon', inputPer1M: 3.0, outputPer1M: 15.0, cachedPer1M: 0.15, confidence: 'high', evidenceQuote: 'Gemini 4 Neon | $3.00 | $15.00 | $0.15' },
+                      { catalogKey: 'gemini-4-carbon', officialModelName: 'Gemini 4 Carbon', inputPer1M: 4.0, outputPer1M: 20.0, cachedPer1M: 0.2, confidence: 'high', evidenceQuote: 'Gemini 4 Carbon | $4.00 | $20.00 | $0.20' },
+                      { catalogKey: 'gemini-4-hydrogen', officialModelName: 'Gemini 4 Hydrogen', inputPer1M: 1.5, outputPer1M: 7.5, cachedPer1M: 0.075, confidence: 'high', evidenceQuote: 'Gemini 4 Hydrogen | $1.50 | $7.50 | $0.075' },
+                    ],
+                  }),
+                }],
+              },
+            }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (target.includes('litellm')) {
+        return new Response(JSON.stringify({
+          'gemini/gemini-4-neon': { input_cost_per_token: 3e-6, output_cost_per_token: 15e-6, cache_read_input_token_cost: 0.15e-6 },
+          'gemini/gemini-4-carbon': { input_cost_per_token: 4e-6, output_cost_per_token: 20e-6, cache_read_input_token_cost: 0.2e-6 },
+          'gemini/gemini-4-hydrogen': { input_cost_per_token: 1.5e-6, output_cost_per_token: 7.5e-6, cache_read_input_token_cost: 0.075e-6 },
+        }), { status: 200 });
+      }
+      if (target.includes('openrouter')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response('', { status: 404 });
+    },
+  });
+
+  assert.equal(report.decision, 'green_auto_merge');
+  assert.equal(report.filesModified, true);
+  assert.deepEqual(report.activeModelsSync, { changed: true, added: [], removed: ['gemini-4-argon', 'gemini-3.8-flash'] });
+  const writtenCatalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+  const writtenFeed = JSON.parse(await readFile(feedPath, 'utf8'));
+  assert.deepEqual(writtenCatalog.activeModels, ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen']);
+  assert.deepEqual(writtenFeed.activeModels, ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen']);
+  assert.ok(writtenCatalog.prices['gemini-4-argon']);
+  assert.ok(writtenCatalog.prices['gemini-3.8-flash']);
+});
+
+test('2026-12-01 审计回归：过渡宽限期防自动回滚、cacheWrite=0 共识与$500上限、促销延期与阶梯偏移告警、次日生效引文与1s缝隙容错', () => {
+  // 1) P0-1: 刚跨过 2026-12-01T00:00:00Z 不足 72h 且双源仍报旧促销价 $2/$10 -> 必须拦截为 yellow，禁止 green 自动回滚
+  const carbonEntry = {
+    model: 'gemini-4-carbon',
+    input: 4,
+    output: 20,
+    cached: 0.2,
+    intervals: [
+      { model: 'gemini-4-carbon', validFrom: null, validUntil: '2026-11-30T23:59:59Z', input: 2, output: 10, cached: 0.1 },
+      { model: 'gemini-4-carbon', validFrom: '2026-12-01T00:00:00Z', validUntil: null, input: 4, output: 20, cached: 0.2 },
+    ],
+  };
+  const rollbackRes = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: carbonEntry,
+    official: {
+      officialModelName: 'Gemini 4 Carbon',
+      inputPer1M: 2,
+      outputPer1M: 10,
+      cachedPer1M: 0.1,
+      confidence: 'high',
+      evidenceVerified: true,
+      evidenceQuote: 'Gemini 4 Carbon $2 / $10 / $0.10',
+    },
+    litellm: { input: 2, output: 10, cached: 0.1 },
+    nowMs: Date.parse('2026-12-01T06:00:00Z'),
+  });
+  assert.equal(rollbackRes.status, 'yellow');
+  assert.ok(rollbackRes.reasons.some((r) => r.includes('过渡宽限期')));
+
+  // 2) P0-2: local.cacheWrite === 0 不得绕过双源共识与 $500 上限
+  const zeroCwEntry = {
+    model: 'gemini-4-hydrogen',
+    input: 1.5,
+    output: 7.5,
+    cached: 0.075,
+    cacheWrite: 0,
+  };
+  const poisonedCw = evaluateModelConsensus({
+    key: 'gemini-4-hydrogen',
+    localEntry: zeroCwEntry,
+    official: {
+      officialModelName: 'Gemini 4 Hydrogen',
+      inputPer1M: 1.5,
+      outputPer1M: 7.5,
+      cachedPer1M: 0.075,
+      cacheWritePer1M: 999,
+      confidence: 'medium',
+      evidenceVerified: false,
+    },
+    litellm: { input: 1.5, output: 7.5, cached: 0.075, cacheWrite: 1.875 },
+    nowMs: Date.parse('2026-12-10T00:00:00Z'),
+  });
+  assert.equal(poisonedCw.status, 'yellow');
+  assert.ok(poisonedCw.reasons.some((r) => r.includes('安全上限')));
+  assert.ok(poisonedCw.reasons.some((r) => r.includes('cacheWrite')));
+
+  // 3) P0-2 附：local.cacheWrite === undefined 但上游新增 cacheWrite 收费时不得静默 unchanged
+  const newCwRes = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: { model: 'gemini-4-carbon', input: 4, output: 20, cached: 0.2 },
+    official: {
+      officialModelName: 'Gemini 4 Carbon',
+      inputPer1M: 4,
+      outputPer1M: 20,
+      cachedPer1M: 0.2,
+      cacheWritePer1M: 5,
+      confidence: 'high',
+      evidenceVerified: false,
+    },
+    litellm: { input: 4, output: 20, cached: 0.2, cacheWrite: 0 },
+    nowMs: Date.parse('2026-12-10T00:00:00Z'),
+  });
+  assert.equal(newCwRes.status, 'yellow');
+
+  // 4) P1-4: 促销截止日延期（当前价未变）必须报 yellow；预设未来区间不得吞掉 contextTiers 剧变
+  const promoExtended = evaluateModelConsensus({
+    key: 'gemini-3.8-flash',
+    localEntry: {
+      model: 'gemini-3.8-flash',
+      input: 0.75,
+      output: 3.75,
+      cached: 0.075,
+      intervals: [
+        { model: 'gemini-3.8-flash', validFrom: null, validUntil: '2026-12-31T23:59:59Z', input: 0.75, output: 3.75, cached: 0.075 },
+        { model: 'gemini-3.8-flash', validFrom: '2027-01-01T00:00:00Z', validUntil: null, input: 1.5, output: 7.5, cached: 0.15 },
+      ],
+    },
+    official: {
+      officialModelName: 'Gemini 3.8 Flash',
+      inputPer1M: 0.75,
+      outputPer1M: 3.75,
+      cachedPer1M: 0.075,
+      promoValidUntil: '2027-03-31',
+      confidence: 'high',
+    },
+    litellm: { input: 0.75, output: 3.75, cached: 0.075 },
+    nowMs: Date.parse('2026-12-15T00:00:00Z'),
+  });
+  assert.equal(promoExtended.status, 'yellow');
+  assert.ok(promoExtended.reasons.some((r) => r.includes('促销截止日')));
+
+  const tierDriftedWithFuture = evaluateModelConsensus({
+    key: 'gemini-5-tier',
+    localEntry: {
+      model: 'gemini-5-tier',
+      input: 2,
+      output: 12,
+      cached: 0.2,
+      intervals: [
+        {
+          model: 'gemini-5-tier',
+          validFrom: null,
+          validUntil: '2026-12-31T23:59:59Z',
+          input: 2,
+          output: 12,
+          cached: 0.2,
+          contextTiers: [{ thresholdTokens: 200_000, input: 4, output: 18, cached: 0.4 }],
+        },
+        {
+          model: 'gemini-5-tier',
+          validFrom: '2027-01-01T00:00:00Z',
+          validUntil: null,
+          input: 2,
+          output: 12,
+          cached: 0.2,
+          cacheWrite: 2.5,
+          contextTiers: [{ thresholdTokens: 200_000, input: 4, output: 18, cached: 0.4 }],
+        },
+      ],
+    },
+    official: {
+      officialModelName: 'Gemini 5 Tier',
+      inputPer1M: 2,
+      outputPer1M: 12,
+      cachedPer1M: 0.2,
+      hasContextTiers: true,
+      contextThresholdTokens: 200_000,
+      tierInputPer1M: 9,
+      tierOutputPer1M: 36,
+      tierCachedPer1M: 0.9,
+      confidence: 'high',
+    },
+    litellm: { input: 2, output: 12, cached: 0.2 },
+    nowMs: Date.parse('2026-12-15T00:00:00Z'),
+  });
+  assert.equal(tierDriftedWithFuture.status, 'yellow');
+
+  // 5) P1-4: verifyOfficialPromoEvidence 兼容次日生效日写法（effective January 12, 2027）
+  assert.equal(
+    verifyOfficialPromoEvidence('Gemini 4 Hydrogen cache write $1.875 effective January 12, 2027 (base $1.50 / $7.50 / $0.075)', {
+      promoValidUntil: '2027-01-11',
+      postPromoInputPer1M: 1.5,
+      postPromoOutputPer1M: 7.5,
+      postPromoCachedPer1M: 0.075,
+      postPromoCacheWritePer1M: 1.875,
+      promoEvidenceQuote: 'Gemini 4 Hydrogen cache write $1.875 effective January 12, 2027 (base $1.50 / $7.50 / $0.075)',
+    }),
+    true
+  );
+
+  // 6) P2-5: applyVerifiedPriceUpdate 当日有界区间不得生成倒挂 validFrom > validUntil
+  const boundedCatalog = {
+    prices: {
+      'gemini-test': {
+        model: 'gemini-test',
+        input: 2,
+        output: 10,
+        cached: 0.1,
+        intervals: [
+          { model: 'gemini-test', validFrom: '2026-12-01T00:00:00Z', validUntil: '2026-12-31T23:59:59Z', input: 2, output: 10, cached: 0.1 },
+        ],
+      },
+    },
+    pricingVersion: '2026-12-01',
+    pricingUpdatedAt: '2026-12-01T00:00:00Z',
+  };
+  applyVerifiedPriceUpdate(
+    boundedCatalog,
+    'gemini-test',
+    { input: 3, output: 15, cached: 0.15, cacheWrite: 3.75 },
+    Date.parse('2026-12-01T12:00:00Z')
+  );
+  assert.equal(boundedCatalog.prices['gemini-test'].intervals.length, 1);
+  assert.equal(boundedCatalog.prices['gemini-test'].intervals[0].validUntil, null);
+  assert.match(boundedCatalog.prices['gemini-test'].provenance.conditions, /缓存写入 \$3\.75/);
+});
+
+test('parseAntigravityHostModels 剥离 models.md 与 enterprise.md 首列图标语法（空/非空 alt 图片与 <img>），不残留 ![] 前缀', () => {
+  const modelsMd = `
+## Reasoning model
+
+| Model | Free & Google AI Plus | Google AI Pro | Google AI Ultra | Enterprise |
+| --- | --- | --- | --- | --- |
+| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Neon](/blog/gemini-4-neon-in-google-antigravity) | ❌ | ✅† | ✅ | ✅ |
+| ![Gemini icon](/assets/image/icons/models/gemini.png)[Gemini 4 Carbon](/blog/gemini-4-carbon-in-google-antigravity) | ❌ | ✅† | ✅ | ✅ |
+| <img src="/assets/image/icons/models/gemini.png" alt="Gemini" /> [Gemini 4 Hydrogen](/blog/gemini-4-hydrogen-in-google-antigravity) | ✅ | ✅ | ✅ | ✅ |
+| [Orchestrator](/docs/models#orchestrator) | ❌ | ✅† | ✅ | ✅‡ |
+| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Argon](/blog/gemini-4-argon-in-google-antigravity) | ❌ | ❌ | ❌ | ✅ |
+| ![](/assets/image/icons/models/claude.svg)Claude Sonnet 5.5 (thinking)\\*\\* | ❌ | ✅\\*\\* | ✅ | ✅ |
+| ![Claude](/assets/image/icons/models/claude.svg)Claude Opus 5.5 (thinking)\\*\\* | ❌ | ✅\\*\\* | ✅ | ✅ |
+`;
+  const enterpriseMd = `
+## Supported models in Gemini Enterprise
+
+| Model | CLI / API Identifier | Enterprise |
+| --- | --- | --- |
+| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Neon](/blog/gemini-4-neon-in-google-antigravity) | \`gemini-4-neon\` | ✅ |
+| ![](/assets/image/icons/models/claude.svg)[Claude Sonnet 5.5 (thinking)](https://docs.cloud.google.com/claude/sonnet-5-5) | \`claude-sonnet-5-5-<level>\`\\* | ✅\\*\\* |
+| ![](/assets/image/icons/models/claude.svg)[Claude Opus 5.5 (thinking)](https://docs.cloud.google.com/claude/opus-5-5) | \`claude-opus-5-5-<level>\`\\* | ✅\\*\\* |
+`;
+
+  const parsed = parseAntigravityHostModels(modelsMd, enterpriseMd);
+  assert.deepEqual([...parsed.models.keys()].sort(), [
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+  ]);
+  assert.deepEqual([...parsed.consumerKeys].sort(), [
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'gemini-4-carbon',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+  ]);
+  assert.equal(parsed.models.get('gemini-4-neon')?.displayName, 'Gemini 4 Neon');
+  assert.equal(parsed.models.get('claude-sonnet-5-5')?.displayName, 'Claude Sonnet 5.5');
+  for (const key of parsed.models.keys()) {
+    assert.equal(key.includes('!'), false, `模型键不应残留图标语法: ${key}`);
+  }
+});
+
+test('2026-12-08 深度体检加固：动态表头与畸形 Key 熔断、通道引文防误判、跨源隔离、OpenRouter 非阻塞、瞬断重试与安全缓存', async (t) => {
+  // 1) 动态表头列位适配（拆分 Free / Plus + 新增 Notes 列）与畸形 Key 熔断
+  const expandedModelsMd = `
+## Reasoning model
+| Model | Free | Google AI Plus | Google AI Pro | Google AI Ultra | Enterprise | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| [Gemini 4 Neon](/blog/neon) | ❌ | ❌ | ✅ | ✅ | ✅ | Default |
+| [Gemini 4 Argon](/blog/argon) | ❌ | ❌ | ❌ | ❌ | ✅ | Enterprise only |
+| [Gemini 4 Hydrogen](/blog/h) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ note check |
+`;
+  const dynamicHost = parseAntigravityHostModels(expandedModelsMd, '');
+  assert.deepEqual([...dynamicHost.consumerKeys].sort(), ['gemini-4-hydrogen', 'gemini-4-neon']);
+  assert.equal(dynamicHost.models.get('gemini-4-argon')?.consumerActive, false);
+  assert.equal(dynamicHost.models.get('gemini-4-argon')?.enterpriseActive, true);
+  assert.deepEqual(dynamicHost.malformedKeys, []);
+
+  const malformedHost = parseAntigravityHostModels(`
+## Reasoning model
+| Model | Free | Enterprise |
+| --- | --- | --- |
+| ![unclosed-tag Gemini 4 Neon | ✅ | ✅ |
+| [Gemini 4 Carbon](/blog/c) | ✅ | ✅ |
+`, '');
+  assert.ok(malformedHost.malformedKeys.length === 1, '残留畸形标记应进入 malformedKeys 熔断而非冒充新模型');
+  assert.equal(malformedHost.models.has('gemini-4-carbon'), true);
+
+  // 2) verifyOfficialEvidence 拦截 Batch/Priority 等非标准通道引文，同时放行 Google Cloud 标准多模态输入行
+  assert.equal(
+    verifyOfficialEvidence('Gemini 4 Carbon | Batch API | $2.00 | $10.00 | $0.10', {
+      officialModelName: 'Gemini 4 Carbon',
+      inputPer1M: 2,
+      outputPer1M: 10,
+      cachedPer1M: 0.1,
+      evidenceQuote: 'Gemini 4 Carbon | Batch API | $2.00 | $10.00 | $0.10',
+    }),
+    false,
+    'Batch API 引文不得通过标准 API 单源原文自证'
+  );
+  assert.equal(
+    verifyOfficialEvidence('Gemini 3.6 Flash | Input (text, image, video, audio) | Global | $0.75 | $0.075 | Output $3.75', {
+      officialModelName: 'Gemini 3.6 Flash',
+      inputPer1M: 0.75,
+      outputPer1M: 3.75,
+      cachedPer1M: 0.075,
+      evidenceQuote: 'Gemini 3.6 Flash | Input (text, image, video, audio) | Global | $0.75 | $0.075 | Output $3.75',
+    }),
+    true,
+    'Google Cloud 标准输入行 Input (text, image, video, audio) 必须正常放行'
+  );
+
+  // 3) stripVolatileSummaryLines 归一化浮动 token 与 cached 标记
+  const s1 = '- **Gemini Flash Extraction**: enabled (`gemini-4-hydrogen`, calls: 2, tokens: in=55,000 thoughts=3,100 out=2,000 total=60,100)\n| Google | `200` | Parsed (10 models) | https://cloud.google.com |';
+  const s2 = '- **Gemini Flash Extraction**: enabled (`gemini-4-hydrogen`, calls: 0, cacheHits: 2)\n| Google | `200` | Parsed (10 models, cached) | https://cloud.google.com |';
+  assert.equal(stripVolatileSummaryLines(s1), stripVolatileSummaryLines(s2));
+
+  // 4) 端到端：跨源隔离（非归属页禁覆盖归属页）+ OpenRouter 故障非阻塞 + 503 瞬断重试 + SHA-256 缓存命中/旁路/临近促销自动失效 + 已退役旧区间不误报
+  const dir = await mkdtemp(join(tmpdir(), 'gb-audit-hardening-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const catalogPath = join(dir, 'model-catalog.json');
+  const feedPath = join(dir, 'pricing-feed.json');
+  const reportPath = join(dir, 'report.json');
+  const cachePath = join(dir, 'extract-cache.json');
+  await writeFile(
+    catalogPath,
+    JSON.stringify({
+      schema: 1,
+      names: {
+        'gemini-4-carbon': 'Gemini 4 Carbon',
+        'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+        'gemini-legacy-retired': 'Gemini Legacy Retired',
+      },
+      capacities: {
+        'gemini-4-carbon': 200000,
+        'claude-sonnet-5-5': 200000,
+        'gemini-legacy-retired': 200000,
+      },
+      aliases: {},
+      activeModels: ['gemini-4-carbon', 'claude-sonnet-5-5'],
+      feedModels: ['gemini-4-carbon', 'claude-sonnet-5-5'],
+      pricingVersion: '2026-12-01',
+      pricingUpdatedAt: '2026-12-01T00:00:00Z',
+      prices: {
+        'gemini-4-carbon': {
+          model: 'gemini-4-carbon',
+          input: 4,
+          output: 20,
+          cached: 0.2,
+          provenance: {
+            sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en',
+            verification: 'confirmed',
+          },
+        },
+        'claude-sonnet-5-5': {
+          model: 'claude-sonnet-5-5',
+          input: 2,
+          output: 10,
+          cached: 0.1,
+          cacheWrite: 2.5,
+          provenance: {
+            sourceUrl: 'https://platform.claude.com/docs/en/about-claude/pricing',
+            verification: 'confirmed',
+          },
+        },
+        'gemini-legacy-retired': {
+          model: 'gemini-legacy-retired',
+          input: 1,
+          output: 5,
+          cached: 0.1,
+          validUntil: '2026-01-31T23:59:59Z',
+          provenance: {
+            sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en',
+            validUntil: '2026-01-31T23:59:59Z',
+            verification: 'historical',
+          },
+        },
+      },
+    }),
+    'utf8'
+  );
+
+  let cloudAttempts = 0;
+  let geminiCallCount = 0;
+  const mockFetch = async (url, init) => {
+    const target = String(url);
+    if (target.includes('cloud.google.com')) {
+      cloudAttempts++;
+      if (cloudAttempts === 1) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response(
+        `<html><body><h1>Google Cloud Pricing</h1><p>${'Standard pay-as-you-go Global API pricing per 1M tokens. '.repeat(6)}Gemini 4 Carbon $4.00 / $20.00 / $0.20</p></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (target.includes('platform.claude.com')) {
+      return new Response(
+        `<html><body><h1>Anthropic Claude API Pricing</h1><p>${'Standard pay-as-you-go pricing per million tokens (MTok). '.repeat(6)}Claude Sonnet 5.5 $2.00 / $10.00 / $0.10 / $2.50</p></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (target.includes('generativelanguage.googleapis.com')) {
+      geminiCallCount++;
+      const reqBody = JSON.parse(init?.body ?? '{}');
+      const promptText = reqBody?.contents?.[0]?.parts?.[0]?.text ?? '';
+      const models = promptText.includes('cloud.google.com')
+        ? [
+            {
+              catalogKey: 'gemini-4-carbon',
+              officialModelName: 'Gemini 4 Carbon',
+              inputPer1M: 4,
+              outputPer1M: 20,
+              cachedPer1M: 0.2,
+              confidence: 'high',
+              evidenceQuote: 'Gemini 4 Carbon $4.00 / $20.00 / $0.20',
+            },
+          ]
+        : [
+            {
+              catalogKey: 'claude-sonnet-5-5',
+              officialModelName: 'Claude Sonnet 5.5',
+              inputPer1M: 2,
+              outputPer1M: 10,
+              cachedPer1M: 0.1,
+              cacheWritePer1M: 2.5,
+              confidence: 'high',
+              evidenceQuote: 'Claude Sonnet 5.5 $2.00 / $10.00 / $0.10 / $2.50',
+            },
+            // 非归属页（Anthropic）误带了 gemini-4-carbon 的错误对比价，严禁覆盖 Google Cloud 归属页报价
+            {
+              catalogKey: 'gemini-4-carbon',
+              officialModelName: 'Gemini 4 Carbon',
+              inputPer1M: 9.99,
+              outputPer1M: 49.99,
+              cachedPer1M: 0.99,
+              confidence: 'high',
+              evidenceQuote: 'Gemini 4 Carbon $9.99 / $49.99 / $0.99',
+            },
+          ];
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ pageParsedOk: true, models }) }] } }],
+          usageMetadata: { promptTokenCount: 500, thoughtsTokenCount: 50, candidatesTokenCount: 40, totalTokenCount: 590 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (target.includes('litellm')) {
+      return new Response(
+        JSON.stringify({
+          'gemini/gemini-4-carbon': { input_cost_per_token: 4e-6, output_cost_per_token: 20e-6, cache_read_input_token_cost: 0.2e-6 },
+          'anthropic/claude-sonnet-5-5': { input_cost_per_token: 2e-6, output_cost_per_token: 10e-6, cache_read_input_token_cost: 0.1e-6, cache_creation_input_token_cost: 2.5e-6 },
+        }),
+        { status: 200 }
+      );
+    }
+    if (target.includes('openrouter')) {
+      return new Response('Bad Gateway', { status: 502 });
+    }
+    return new Response('', { status: 404 });
+  };
+
+  const run1 = await runAutoUpdatePricing({
+    write: false,
+    nowMs: Date.parse('2026-12-08T02:00:00Z'),
+    catalogPath,
+    feedPath,
+    reportPath,
+    cachePath,
+    fetchRetries: 1,
+    fetchRetryDelayMs: 0,
+    geminiApiKey: 'test-key',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(cloudAttempts, 2, 'Google Cloud 503 应自动重试并成功恢复');
+  assert.equal(geminiCallCount, 2);
+  assert.equal(run1.decision, 'no_change', 'OpenRouter 502 与非归属页串台及退役历史区间均不得误报黄灯或 fetch_failed');
+  assert.equal(run1.pageAlerts.length, 0);
+  assert.equal(run1.advisoryAlerts.length, 1);
+  assert.match(run1.advisoryAlerts[0], /OpenRouter/);
+  assert.equal(run1.expiring.length, 0, '非活跃历史退役模型的陈旧 validUntil 不得永久告警');
+
+  // 第二次运行（同页面内容）应直接命中 SHA-256 缓存，0 次 Gemini 调用
+  const run2 = await runAutoUpdatePricing({
+    write: false,
+    nowMs: Date.parse('2026-12-09T02:00:00Z'),
+    catalogPath,
+    feedPath,
+    reportPath,
+    cachePath,
+    fetchRetries: 1,
+    fetchRetryDelayMs: 0,
+    geminiApiKey: 'test-key',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(geminiCallCount, 2, '相同清洗内容在 7 天 TTL 内应命中缓存，不再调用 Gemini');
+  assert.equal(run2.geminiUsage.calls, 0);
+  assert.equal(run2.geminiUsage.cacheHits, 2);
+  assert.equal(run2.decision, 'no_change');
+
+  // 第三次运行启用 bypassCache 应强制重新调用 Gemini
+  const run3 = await runAutoUpdatePricing({
+    write: false,
+    nowMs: Date.parse('2026-12-09T03:00:00Z'),
+    catalogPath,
+    feedPath,
+    reportPath,
+    cachePath,
+    bypassCache: true,
+    fetchRetries: 1,
+    fetchRetryDelayMs: 0,
+    geminiApiKey: 'test-key',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(geminiCallCount, 4, 'bypassCache=true 应跳过读取缓存并刷新提取结果');
+  assert.equal(run3.geminiUsage.calls, 2);
+  assert.equal(run3.geminiUsage.cacheHits, 0);
+
+  // buildExtractionCacheKey 确定性检查
+  const k1 = buildExtractionCacheKey({ url: 'https://a', model: 'm', targetModels: [{ key: 'b', displayName: 'B' }, { key: 'a', displayName: 'A' }], cleanText: 'x' });
+  const k2 = buildExtractionCacheKey({ url: 'https://a', model: 'm', targetModels: [{ key: 'a', displayName: 'A' }, { key: 'b', displayName: 'B' }], cleanText: 'x' });
+  assert.equal(k1, k2);
+
+  // 5) Gemini 主模型 503 过载时自动降级到 fallbackModel
+  const seenModels = [];
+  const fallbackRes = await extractPricesWithGemini({
+    url: 'https://cloud.google.com/model-garden/pricing?hl=en',
+    vendor: 'Google',
+    cleanText: 'Gemini 4 Carbon $4.00 / $20.00',
+    targetModels: [{ key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' }],
+    apiKey: 'fake',
+    model: 'gemini-4-hydrogen',
+    fallbackModel: 'gemini-3.8-flash',
+    retryBaseDelayMs: 0,
+    fetchImpl: async (endpoint) => {
+      const m = String(endpoint).match(/\/models\/([^:]+):generateContent/)?.[1] ?? '';
+      seenModels.push(m);
+      if (m === 'gemini-4-hydrogen') {
+        return new Response('{\n  "error": { "code": 503, "message": "high demand" }\n}', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ pageParsedOk: true, models: [] }) }] } }],
+          usageMetadata: { promptTokenCount: 100, thoughtsTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 130 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(fallbackRes.pageParsedOk, true);
+  assert.equal(fallbackRes.__usageMetadata?.model, 'gemini-3.8-flash');
+  assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
 });
 
