@@ -54,7 +54,7 @@ export const preservedIdentifier = (key: string) => [
   'Dracula','Enter','Extra','Extra High','Fenrir','Finn','Fira Code','Fira Mono','Flash','Fola','Gemini 2.5 Flash Image','Gemini 3 Pro Image','Gemini 3.1 Flash Image','Gemini Enterprise','Gero',
   'Google Antigravity SDK','Google Chat','Google Chrome','Google Sans','Google Sans Code','Google Sans Text','Google3',
   'Gruvbox','Gruvbox Dark','Gruvbox Light','Gruvbox Material','Hack','High','Inconsolata','Inter','items-start overflow-y-auto overflow-x-hidden [&>*]:my-auto','JetBrains Mono','Jetski','Kore','Leda','Linux','Lora','Low','MacOS',
-  'Max','Medium','Menlo','Monaco','Monokai','Monokai Dimmed','Monokai Pro','my-gcp-project-id','Neno','Nord','Olin','One Dark','One Dark Pro','One Light','Orus','PID','PID ',
+  'Max','Medium','Menlo','Monaco','Monokai','Monokai Dimmed','Monokai Pro','my-gcp-project-id','Nano Banana','Neno','Neon Banana','Nord','Olin','One Dark','One Dark Pro','One Light','Orus','PID','PID ',
   'Pro','Project 4K','Puck','Quiet Light','Roboto Mono','Sec-Fetch-Dest','SF Mono','Shift','Solarized','Solarized Dark','Solarized Light','Source Code Pro','Tari',
   'Tokyo Night','Ubuntu Mono','Windows','Workspace_1','Workspace_2','Workspace_3','Zephyr'
 ].includes(key) || /^(?:Antigravity|GravityBox|Google|Gemini|Claude|GPT(?:-OSS)?|OpenAI|DeepSeek|Ollama|GitHub|OAuth|MCP|API|JSON|HTTP|HTTPS|URL|URI|SSH|SQL|HTML|CSS|JavaScript|TypeScript|Node\.js|macOS|Linux|Windows|Docker|VS Code)(?:$|\s+[\d.(])/.test(key);
@@ -130,7 +130,7 @@ export function resolveCoverageTranslation(
 export function coverageScopes(entry: Pick<CoverageEntry, 'sources'>): CoverageScope[] {
   const scopes = new Map<string, CoverageScope>();
   for (const source of entry.sources) {
-    const match = source.match(/^可见界面 (\S+) (\S+)$/);
+    const match = source.match(/^(?:可见界面|Visible UI) (\S+) (\S+)$/);
     if (!match) continue;
     const scope = { route: normalize(match[1]!), kind: normalize(match[2]!) };
     scopes.set(`${scope.route}|${scope.kind}`, scope);
