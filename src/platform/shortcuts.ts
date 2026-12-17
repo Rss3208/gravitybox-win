@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { readFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -29,7 +30,15 @@ export interface ShortcutBackupDocument {
 }
 
 function normalizeWinPath(p: string): string {
-  return String(p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const raw = String(p || '').trim();
+  if (!raw) return '';
+  let resolved = raw;
+  if (process.platform === 'win32') {
+    try {
+      resolved = realpathSync.native(raw);
+    } catch {}
+  }
+  return resolved.replace(/^\\\\\?\\/, '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 }
 
 export function isOfficialShortcutTarget(

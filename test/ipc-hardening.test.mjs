@@ -10,8 +10,11 @@ import { getPlatform } from '../dist/platform/index.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+const STARTUP_TIMEOUT_MS = process.env.CI ? 25_000 : 12_000;
+const RPC_TIMEOUT_MS = process.env.CI ? 10_000 : 5_000;
+
 /** Raw socket round-trip: the caller decides how the request is sliced. */
-function exchange(directory, chunks, { timeout = 5000 } = {}) {
+function exchange(directory, chunks, { timeout = RPC_TIMEOUT_MS } = {}) {
   const endpoint = getPlatform().getIpcEndpoint(directory);
   return new Promise((resolve, reject) => {
     const socket = createConnection(endpoint);
@@ -46,7 +49,7 @@ async function startBackend() {
 }
 
 async function waitForStatus(directory) {
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + STARTUP_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
       const reply = JSON.parse((await exchange(directory, [JSON.stringify({ command: 'status', includeTasks: false }) + '\n'])).split('\n')[0]);

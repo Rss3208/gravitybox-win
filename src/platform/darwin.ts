@@ -77,6 +77,12 @@ export function createDarwinPlatformAdapter(): PlatformAdapter {
     async cleanupIpcEndpoint(endpoint: string): Promise<void> {
       await unlink(endpoint).catch(() => {});
     },
+    async ensureIpcAuthToken(): Promise<string | null> {
+      return null;
+    },
+    async readIpcAuthToken(): Promise<string | null> {
+      return null;
+    },
     async assertOwnedPath(targetPath: string, expectedType: 'file' | 'dir' | 'any'): Promise<void> {
       await assertOwnedPathForPlatform('darwin', targetPath, expectedType);
     },
