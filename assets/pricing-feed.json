@@ -1,11 +1,12 @@
 {
-  "version": "2026-11-19-r2",
+  "version": "2026-12-10-r1",
   "schema": 1,
-  "updatedAt": "2026-11-19T05:00:00Z",
+  "updatedAt": "2026-12-10T06:30:00Z",
   "source": "https://raw.githubusercontent.com/Rss3208/gravitybox-win/main/assets/pricing-feed.json",
   "aliases": {
     "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
     "gemini-pro-orchestrator-argon": "gemini-4-argon",
+    "gemini-pro-orchestrator-carbon": "gemini-4-carbon",
     "gemini-pro-orchestrator-neon": "gemini-4-neon",
     "gemini-pro-orchestrator": "gemini-4-argon",
     "orchestrator (argon)": "gemini-4-argon",
@@ -18,6 +19,13 @@
     "gemini-flash-worker": "gemini-3.8-flash",
     "Gemini Flash": "gemini-3.8-flash",
     "gemini-flash": "gemini-3.8-flash",
+    "gemini-4-carbon-tiered": "gemini-4-carbon",
+    "gemini-4-carbon-tiered-low": "gemini-4-carbon",
+    "gemini-4-carbon-tiered-medium": "gemini-4-carbon",
+    "gemini-4-carbon-tiered-high": "gemini-4-carbon",
+    "gemini-4-carbon-tiered-xhigh": "gemini-4-carbon",
+    "gemini-4-carbon-tiered-extra": "gemini-4-carbon",
+    "gemini-4-carbon-tiered-extra-high": "gemini-4-carbon",
     "gemini-4-hydrogen-tiered": "gemini-4-hydrogen",
     "gemini-4-hydrogen-tiered-low": "gemini-4-hydrogen",
     "gemini-4-hydrogen-tiered-medium": "gemini-4-hydrogen",
@@ -38,19 +46,17 @@
     "MODEL_PLACEHOLDER_M681": "gemini-4-argon"
   },
   "activeModels": [
-    "gemini-4-carbon",
-    "gemini-4-argon",
     "gemini-4-neon",
+    "gemini-4-carbon",
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
     "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "gpt-oss-120b"
+    "claude-sonnet-5-5"
   ],
   "feedModels": [
     "gemini-3.8-flash",
     "gemini-3.8-pro",
     "gemini-3.1-pro",
+    "gemini-3-pro",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-4-argon",
@@ -66,7 +72,6 @@
     "claude-3-5-haiku",
     "gpt-4o",
     "gpt-4o-mini",
-    "gpt-oss-120b",
     "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite"
   ],
@@ -81,6 +86,10 @@
     },
     "gemini-3.1-pro": {
       "displayName": "Gemini 3.1 Pro",
+      "capacityTokens": 200000
+    },
+    "gemini-3-pro": {
+      "displayName": "Gemini 3 Pro",
       "capacityTokens": 200000
     },
     "gemini-2.5-pro": {
@@ -105,7 +114,7 @@
     },
     "gemini-4-neon": {
       "displayName": "Gemini 4 Neon",
-      "capacityTokens": 200000
+      "capacityTokens": 512000
     },
     "claude-opus-5-5": {
       "displayName": "Claude Opus 5.5",
@@ -141,10 +150,6 @@
     },
     "gpt-4o-mini": {
       "displayName": "GPT-4o mini",
-      "capacityTokens": 128000
-    },
-    "gpt-oss-120b": {
-      "displayName": "GPT-OSS 120B",
       "capacityTokens": 128000
     },
     "gemini-2.5-flash-lite": {
@@ -244,6 +249,35 @@
         }
       }
     ],
+    "gemini-3-pro": [
+      {
+        "model": "gemini-3-pro",
+        "validFrom": null,
+        "validUntil": null,
+        "input": 2,
+        "output": 12,
+        "cached": 0.2,
+        "contextTiers": [
+          {
+            "thresholdTokens": 200000,
+            "input": 4,
+            "output": 18,
+            "cached": 0.4
+          }
+        ],
+        "provenance": {
+          "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
+          "platform": "Google Cloud 标准 Global API",
+          "conditions": "Google Cloud 官方 Gemini 3 Pro 历史标准文本基准 (<=200k Tokens)",
+          "checkedAt": "2026-12-10",
+          "validFrom": null,
+          "validUntil": null,
+          "verification": "historical",
+          "platformEn": "Google Cloud Standard Global API",
+          "conditionsEn": "Google Cloud official Gemini 3 Pro historical standard text benchmark (<=200k tokens)"
+        }
+      }
+    ],
     "gemini-2.5-pro": [
       {
         "model": "gemini-2.5-pro",
@@ -252,6 +286,14 @@
         "input": 1.25,
         "output": 10,
         "cached": 0.125,
+        "contextTiers": [
+          {
+            "thresholdTokens": 200000,
+            "input": 2.5,
+            "output": 15,
+            "cached": 0.25
+          }
+        ],
         "provenance": {
           "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
           "platform": "Google Cloud 标准 Global API",
@@ -664,27 +706,6 @@
           "verification": "historical",
           "platformEn": "OpenAI Standard API",
           "conditionsEn": "Historical benchmark; excludes regional, long-context, or cache-write surcharges; verify against official source"
-        }
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "model": "gpt-oss-120b",
-        "validFrom": null,
-        "validUntil": null,
-        "input": 0.15,
-        "output": 0.6,
-        "cached": 0.075,
-        "provenance": {
-          "sourceUrl": "https://developers.openai.com/api/docs/pricing",
-          "platform": "开放权重模型 API 参考基准",
-          "conditions": "参考同类开放权重 120B 模型公开 API 基准估算",
-          "checkedAt": "2026-10-23",
-          "validFrom": null,
-          "validUntil": null,
-          "verification": "historical",
-          "platformEn": "Open-Weight Model API Reference Benchmark",
-          "conditionsEn": "Estimated from comparable open-weight 120B model public API benchmarks"
         }
       }
     ],

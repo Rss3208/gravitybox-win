@@ -208,7 +208,8 @@ export function resolvePricingForTimestamp(
 }
 
 export function priceStatus(price: ApiPricing | ApiPricingInterval[], now = Date.now()) {
-  const p = Array.isArray(price) ? resolvePricingForTimestamp(price, Math.floor(now / 1000)) : price;
+  const hasIntervals = Array.isArray(price) || (Array.isArray(price?.intervals) && price.intervals.length > 0);
+  const p = hasIntervals ? resolvePricingForTimestamp(price, Math.floor(now / 1000)) : (price as ApiPricing);
   if (!p) return 'historical';
   if (p.provenance?.validUntil && Date.parse(p.provenance.validUntil) < now) return 'expired';
   return p.provenance?.verification === 'confirmed' ? 'confirmed' : p.provenance?.verification === 'user' ? 'user' : 'historical';
@@ -297,7 +298,7 @@ export function calculateEstimatedUsd(
   cacheWriteTokens = 0
 ): number {
   let resolvedPricing: ApiPricing;
-  if (Array.isArray(pricing)) {
+  if (Array.isArray(pricing) || (Array.isArray(pricing.intervals) && pricing.intervals.length > 0)) {
     const r = resolvePricingForTimestamp(pricing, Math.floor(Date.now() / 1000));
     if (!r) throw Error(bt('pricing.err.usage_or_rate_invalid'));
     resolvedPricing = r;
@@ -749,6 +750,23 @@ function isUserVisiblePreviewChatModel(
   return /(?:^|[-_])(?:flash[-_]lite|trial)(?:$|[-_])/i.test(id);
 }
 
+function isOrchestratorCatalogEntry(
+  baseId: string,
+  rawDisplayName: string,
+  siblingNormIds: ReadonlySet<string>
+): boolean {
+  if (resolveDynamicOrchestratorModel(baseId, rawDisplayName, siblingNormIds)) return true;
+  const strippedId = stripModelProviderPrefix(baseId).trim();
+  if (/^gemini-pro-orchestrator(?:[-_].*)?$/i.test(strippedId) || /^orchestrator$/i.test(strippedId)) {
+    return true;
+  }
+  const label = rawDisplayName.trim();
+  return (
+    /^orchestrator(?:\s*[(\uFF08]|\s+|$)/i.test(label) ||
+    /[(\uFF08]\s*orchestrator\s*[)\uFF09]$/i.test(label)
+  );
+}
+
 function extractCatalogModels(
   sourceKind: CatalogSourceKind,
   rawModels: readonly PricingCatalogModelInput[] | null | undefined,
@@ -757,7 +775,8 @@ function extractCatalogModels(
   effectiveActiveSet: Set<string>,
   feedModelSet: Set<string>,
   knownPricedKeys: ReadonlySet<string>,
-  timestampSeconds: number
+  timestampSeconds: number,
+  options?: { applyFamilySupersedeFilter?: boolean }
 ): ExtractedCatalogCandidate[] {
   if (!Array.isArray(rawModels) || rawModels.length === 0) return [];
   const siblingNormIds = new Set<string>();
@@ -818,8 +837,13 @@ function extractCatalogModels(
       continue;
     }
     const disabled = m.disabled === true || hasDisabledSuffix;
+    const isOrchestratorEntry = isOrchestratorCatalogEntry(baseId, rawDisplayName, siblingNormIds);
     const folded = resolvedPricing
-      ? { canonicalKey: initialKey, displayName: rawDisplayName }
+      ? {
+          canonicalKey: initialKey,
+          displayName: rawDisplayName,
+          ...(isOrchestratorEntry ? { isOrchestratorVariant: true } : {}),
+        }
       : foldUnpricedLiveCandidate(baseId, initialKey, rawDisplayName, siblingNormIds);
     if (!folded.canonicalKey || FORBIDDEN_CATALOG_KEYS.has(folded.canonicalKey)) continue;
 
@@ -833,23 +857,35 @@ function extractCatalogModels(
     });
   }
 
-  if (sourceKind !== 'account_cloud') {
-    return parsed;
+  // 剔除已下架模型的孤立 Orchestrator 包装残留（如 language_server 残留 Orchestrator (Argon)，但同源无独立条目且不在 activeModels 中）
+  const standaloneCanonicalKeys = new Set<string>();
+  for (const c of parsed) {
+    if (!c.isOrchestratorVariant) {
+      standaloneCanonicalKeys.add(c.canonicalKey);
+    }
+  }
+  const withoutOrphanRetiredOrchestrators = parsed.filter((c) => {
+    if (!c.isOrchestratorVariant) return true;
+    return effectiveActiveSet.has(c.canonicalKey) || standaloneCanonicalKeys.has(c.canonicalKey);
+  });
+
+  if (sourceKind !== 'account_cloud' && options?.applyFamilySupersedeFilter !== true) {
+    return withoutOrphanRetiredOrchestrators;
   }
 
   const isOpenAiFamily = (key: string): boolean =>
-    key.startsWith('gpt-') || /^o[1-9](?:$|[-_])/.test(key);
-  const hasEnabledActiveClaude = parsed.some(
+    key.startsWith('gpt-') || /^o(?:[1-9]|[1-9]\d+)(?:$|[-_])/.test(key);
+  const hasEnabledActiveClaude = withoutOrphanRetiredOrchestrators.some(
     (c) => !c.disabled && c.canonicalKey.startsWith('claude-') && effectiveActiveSet.has(c.canonicalKey)
   );
-  const hasEnabledActiveGemini = parsed.some(
+  const hasEnabledActiveGemini = withoutOrphanRetiredOrchestrators.some(
     (c) => !c.disabled && c.canonicalKey.startsWith('gemini-') && effectiveActiveSet.has(c.canonicalKey)
   );
-  const hasEnabledActiveOpenAi = parsed.some(
+  const hasEnabledActiveOpenAi = withoutOrphanRetiredOrchestrators.some(
     (c) => !c.disabled && isOpenAiFamily(c.canonicalKey) && effectiveActiveSet.has(c.canonicalKey)
   );
 
-  return parsed.filter((c) => {
+  return withoutOrphanRetiredOrchestrators.filter((c) => {
     if (effectiveActiveSet.has(c.canonicalKey)) return true;
     // 未出现在官方历史下架名录中的全新模型（如未来新增的 gemini-* / claude-* / gpt-*）在非禁用时直接放行，避免被历史前缀过滤误杀
     if (!feedModelSet.has(c.canonicalKey)) {
@@ -1042,7 +1078,8 @@ export function resolvePricingCatalogSnapshot(
       effectiveActiveSet,
       feedModelSet,
       knownPricedKeys,
-      timestampSeconds
+      timestampSeconds,
+      { applyFamilySupersedeFilter: true }
     );
     for (const c of extracted) {
       if (c.disabled || primaryPricedMap.has(c.canonicalKey)) continue;
