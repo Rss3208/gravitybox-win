@@ -6,6 +6,26 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
+### Added
+- **Antigravity `2.34.0`–`2.41.1` 宿主适配与词典基准**：
+  - 同步 `2.34.0`、`2.35.2`、`2.36.0`、`2.38.0`、`2.40.0`、`2.41.1` 官方界面包 SHA-256 指纹与提取快照（`ui-strings/`），登记 Windows 本机 `2.39.0` 验证指纹，保留 `dict/win32.json` 27 条 Windows 专属词条与 `2.23.0`–`2.41.1` 全部 20 个版本词典门禁；
+  - 扩展 `allowedTarget()` 放行本机回环 `http://` 与 `https://` `127.0.0.1:<port>` 及 `/feeds`，同步 `SINGLE_LOWER_IDENTIFIER_RE`、`allowsFoldedDictionaryLookup()` 及 `2.40.0` DOM 保护选择器（`PROTECTED_CORE`）。
+- **Antigravity `2.40+` 双槽位 Token 存储与安全切号**：
+  - 移植统一/旧分槽（`gemini:antigravity-unified` / `gemini:antigravity`）凭据读取、标志文件路由、CLI 同步与双向原子切换/中断回滚（`src/account-keychain.ts`、`src/account-switch-slots.ts`、`src/accounts.ts`、`src/account-switch.ts`），复用现有 `Win32CredentialAdapter` 无需改动 C# WinHelper 协议；
+  - 切号事务摘要升级为加盐 `scrypt:v1` + `timingSafeEqual`，同时保留旧版 64 位 SHA-256 摘要的只读回滚兼容。
+- **Antigravity `2.41.1` `chrome.i18n` 目录解析与四层实时中文叠加**：
+  - 新增 `src/upstream-i18n-overlay.ts` 及 `src/bundle.ts` 辅助函数，按 `bundleSha256` 在内存中按需拉取本机 `/i18n/en.json` 与 `/i18n/zh-CN.json`（不落盘、不污染仓库词典，对 `2.23.0`–`2.40.0` 零探测）；
+  - 通过非枚举 `WeakMap` 优先级记录严格保持 `dict/base.json` < 官方实时叠加层 < `dict/win32.json` / 版本层 < 用户覆盖层，并在 `Controller` 中优先探测主世界 `chrome.i18n.getUILanguage()`（回退隔离世界 `<html lang>`）。
+
+### Fixed
+- **Pricing Watch 与模型定价目录**：升级 `tools/auto-update-pricing.mjs` 剥离官网 Markdown 表格中的 `![]` 图片图标并修复误报；同步 `assets/model-catalog.json`（更新 `gemini-4-carbon`/`gemini-4-argon` `2026-12-01` 费率 `$4/$20/$0.2`、新增 `gemini-3-pro`、提升 `gemini-4-neon` 容量至 `512K`、过滤孤儿退役编排条目）并重新生成 `assets/pricing-feed.json`（`2026-12-10-r1`）。
+- **Windows 稳定性加固**：
+  - `SecurityAclHelper` 新增 `IsTrustedOwnerSid()`，在提权 Windows 会话下额外接受当前进程 `TokenOwner` SID；
+  - `hasAntigravityCommand()` 与 `AccountSwitchService.guardStopped()` 忽略残留的 `chrome_crashpad_handler` / `--type=crashpad-handler` 进程，避免误拦切号与缓存清理。
+- **CI / Release 流水线与 Actions 升级**：修复 `win-unit-and-dict` 与 `release.yml` 缺少先行构建 `GravityBox.WinHelper.exe` 的问题、补齐 `darwin.ts` `readIpcAuthToken` 与 8.3 短路径规范化、引入有界 LPT 并发测试调度并合并 Dependabot PR `#1`–`#6`，全仓库工作流 Actions 升级至 Node 24 兼容版本（`@v6`/`@v7`/`@v9`）。
+
 ## [1.1.4] - 2026-11-23
 
 ### Added
@@ -211,7 +231,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Rss3208/gravitybox-win/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/Rss3208/gravitybox-win/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Rss3208/gravitybox-win/compare/v1.1.4...v1.2.0
 [1.1.4]: https://github.com/Rss3208/gravitybox-win/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/Rss3208/gravitybox-win/releases/tag/v1.1.3
 [1.1.2]: https://github.com/Enzoo404/gravitybox/compare/v1.1.1...v1.1.2
