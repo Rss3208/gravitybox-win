@@ -400,6 +400,13 @@ export class AccountSwitchService {
         const exeNorm = (proc.executablePath || '').replace(/\\/g, '/').toLowerCase();
         const nameLower = basename(exeNorm).toLowerCase();
         const cmdNorm = (proc.commandLine || '').replace(/\\/g, '/').toLowerCase();
+        if (
+          nameLower === 'chrome_crashpad_handler.exe' ||
+          exeNorm.includes('chrome_crashpad_handler') ||
+          cmdNorm.includes('--type=crashpad-handler')
+        ) {
+          return false;
+        }
         if (exeNorm.startsWith(`${appRootNorm}/`)) return true;
         if (nameLower === 'antigravity.exe' || nameLower.startsWith('antigravity - insiders')) return true;
         if (platform.isInsidersPath(exeNorm) || platform.isInsidersPath(cmdNorm)) return true;
@@ -414,6 +421,9 @@ export class AccountSwitchService {
     ).map(p => p + '/Contents/');
     const running = (await run('/bin/ps', ['-ax', '-ww', '-o', 'args='], { timeout: 3000 })).stdout.split('\n').some(line => {
       const trimmed = line.trim();
+      if (trimmed.includes('chrome_crashpad_handler') || trimmed.includes('--type=crashpad-handler')) {
+        return false;
+      }
       return candidatePrefixes.some(prefix => trimmed.startsWith(prefix));
     });
     if (running) throw new Error(bt('switch.err.stop_app_first'));

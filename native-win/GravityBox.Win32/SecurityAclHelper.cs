@@ -130,13 +130,7 @@ public static class SecurityAclHelper
             }
 
             using var currentIdentity = WindowsIdentity.GetCurrent();
-            SecurityIdentifier? currentUserSid = currentIdentity.User;
-            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-
-            bool owned = (currentUserSid != null && ownerSid == currentUserSid)
-                || ownerSid == adminsSid
-                || ownerSid == systemSid;
+            bool owned = IsTrustedOwnerSid(ownerSid, currentIdentity.User, currentIdentity.Owner);
 
             return new PathOwnershipVerificationInfo(true, isReparse, owned);
         }
@@ -144,5 +138,26 @@ public static class SecurityAclHelper
         {
             return new PathOwnershipVerificationInfo(true, false, false);
         }
+    }
+
+    /// <summary>
+    /// 判定文件/目录所有者 SID 是否受当前进程信任（含当前用户 SID、提权会话 TokenOwner SID、Administrators 与 SYSTEM）。
+    /// </summary>
+    public static bool IsTrustedOwnerSid(
+        SecurityIdentifier ownerSid,
+        SecurityIdentifier? currentUserSid,
+        SecurityIdentifier? tokenOwnerSid)
+    {
+        if (currentUserSid != null && ownerSid == currentUserSid)
+        {
+            return true;
+        }
+        if (tokenOwnerSid != null && ownerSid == tokenOwnerSid)
+        {
+            return true;
+        }
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        return ownerSid == adminsSid || ownerSid == systemSid;
     }
 }

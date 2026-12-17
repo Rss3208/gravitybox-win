@@ -282,6 +282,10 @@ export function hasAntigravityCommand(commands: string[], appPath = '/Applicatio
     .map(p => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
 
   return commands.some(trimmed => {
+    const normCmd = trimmed.replace(/\\/g, '/').toLowerCase();
+    if (normCmd.includes('chrome_crashpad_handler') || normCmd.includes('--type=crashpad-handler')) {
+      return false;
+    }
     if (
       macOsPrefixes.some(prefix => trimmed.startsWith(prefix)) ||
       frameworkPrefixes.some(prefix => trimmed.startsWith(prefix)) ||
@@ -290,7 +294,6 @@ export function hasAntigravityCommand(commands: string[], appPath = '/Applicatio
       return true;
     }
     if (winNormRoots.length > 0) {
-      const normCmd = trimmed.replace(/\\/g, '/').toLowerCase();
       return winNormRoots.some(
         root =>
           normCmd.includes(`${root}/antigravity.exe`) ||

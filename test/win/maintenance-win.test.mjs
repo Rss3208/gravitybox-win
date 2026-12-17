@@ -31,6 +31,15 @@ test('T-010: Windows 进程命令行匹配（Antigravity.exe / language_server.e
     hasAntigravityCommand(['C:\\Windows\\System32\\notepad.exe'], appRoot),
     false
   );
+  // U-014: 残留的 Chromium CrashpadHandler 不得误判为 Antigravity 运行中
+  assert.equal(
+    hasAntigravityCommand([
+      `"${appRoot}\\chrome_crashpad_handler.exe" --no-rate-limit`,
+      `"${appRoot}\\Antigravity.exe" --type=crashpad-handler --user-data-dir=C:\\tmp`,
+      '/Applications/Antigravity.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler',
+    ], appRoot),
+    false
+  );
 
   const bpDir = 'C:\\Users\\demo\\.gemini\\antigravity\\browser_profile';
   assert.equal(

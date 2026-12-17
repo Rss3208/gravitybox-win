@@ -118,4 +118,21 @@ public class SecurityAndCredTests
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    [Trait("Category", "Win32SecurityCred")]
+    public void SecurityAclHelper_AcceptsTokenOwnerSid_And_RejectsUntrustedSid()
+    {
+        var userSid = new SecurityIdentifier("S-1-5-21-1000-2000-3000-1001");
+        var elevatedTokenOwnerSid = new SecurityIdentifier("S-1-5-21-1000-2000-3000-1002");
+        var unrelatedSid = new SecurityIdentifier("S-1-5-21-1000-2000-3000-9999");
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+
+        Assert.True(SecurityAclHelper.IsTrustedOwnerSid(userSid, userSid, elevatedTokenOwnerSid));
+        Assert.True(SecurityAclHelper.IsTrustedOwnerSid(elevatedTokenOwnerSid, userSid, elevatedTokenOwnerSid));
+        Assert.True(SecurityAclHelper.IsTrustedOwnerSid(adminsSid, userSid, null));
+        Assert.True(SecurityAclHelper.IsTrustedOwnerSid(systemSid, userSid, null));
+        Assert.False(SecurityAclHelper.IsTrustedOwnerSid(unrelatedSid, userSid, elevatedTokenOwnerSid));
+    }
 }
