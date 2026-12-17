@@ -1,4 +1,5 @@
 import { BundleCache } from './bundle-cache.js';
+import { UpstreamI18nOverlayStore } from './upstream-i18n-overlay.js';
 import { CdpHudBridge, HUD_BRIDGE_BINDING_NAME } from './hud.js';
 import { scopedKey, describeContext, type PendingItem } from './candidates.js';
 import { readFile, mkdir } from 'node:fs/promises';
@@ -26,6 +27,10 @@ import {
   fetchBundleFromOrigin,
   computeBundleSha256,
   extractUiStrings, extractedKind,
+  hasChromeI18nCatalog,
+  fetchI18nCatalogFromOrigin,
+  extractUiStringsFromI18nCatalog,
+  mergeExtractedUiStrings,
   createPendingList,
   computeBundleDictionaryCoverage,
   ADAPTIVE_FULL_TRANSLATION_MIN_COVERAGE,
@@ -52,7 +57,7 @@ export type AssistantStatus = {
   taskRevision?: number;
   bundleReads?:number;bundleBytes?:number;
 };
-type PageSession = { cdp: CDP; targetId: string; contextId?: number; registration?: string; updateChain: Promise<void>; url: string; languageMode?: string; detaching?: boolean; bundleSha256?: string; domContractPassed?: boolean; bootedConservative?: boolean; registeredFullTranslation?: boolean };
+type PageSession = { cdp: CDP; targetId: string; contextId?: number; registration?: string; updateChain: Promise<void>; url: string; languageMode?: string; upstreamLocale?: string; detaching?: boolean; bundleSha256?: string; domContractPassed?: boolean; bootedConservative?: boolean; registeredFullTranslation?: boolean };
 function isSafeCandidate(key: unknown): key is string {
   return typeof key === 'string' && isEnglishSource(key) && key.length <= 400 && !/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:^|\s)(?:\/|~\/|[A-Za-z]:\\)|\b(?:sk-|AIza)[A-Za-z0-9_-]{12,})/.test(key);
 }
@@ -105,6 +110,7 @@ export class Controller {
   private unverifiedWindowRetries = 0;
   private trustedCandidates: PendingItem[] = [];
   private bundleCache = new BundleCache();
+  private upstreamI18nOverlay = new UpstreamI18nOverlayStore();
   private hudBridge: CdpHudBridge;
   private initialBundle?: string;
   private coverage?: CoverageReport;
@@ -299,15 +305,43 @@ export class Controller {
     clearTimeout(this.targetTimer);
     this.targetTimer = setTimeout(() => void this.sync().catch(() => this.publish('error', this.t('status.probe_failed'))), delayMs);
   }
+  private effectiveDictionary(bundleSha = this.status.bundleSha256): Dictionary {
+    const enabled = !this.paused && this.locale === 'zh-Hans' && this.hasTargetDictionary;
+    return this.upstreamI18nOverlay.resolveEffectiveDictionary(this.options.dictionary, bundleSha, enabled);
+  }
+  private async probeUpstreamLocale(session: PageSession): Promise<string | undefined> {
+    let raw = '';
+    if (typeof session.cdp.evaluate === 'function') {
+      try {
+        const mainLang: unknown = await session.cdp.evaluate(
+          "(() => { try { const u = globalThis.chrome?.i18n?.getUILanguage?.(); return typeof u === 'string' ? u.trim() : ''; } catch { return ''; } })()"
+        );
+        if (typeof mainLang === 'string' && mainLang.trim()) raw = mainLang.trim();
+      } catch {}
+    }
+    if (!raw && session.contextId !== undefined) {
+      try {
+        const htmlLang: unknown = await session.cdp.evaluate(
+          "(() => { try { const l = document.documentElement?.getAttribute?.('lang'); return typeof l === 'string' ? l.trim() : ''; } catch { return ''; } })()",
+          session.contextId
+        );
+        if (typeof htmlLang === 'string' && htmlLang.trim()) raw = htmlLang.trim();
+      } catch {}
+    }
+    const normalized = raw.replace(/_/g, '-').trim();
+    if (normalized) session.upstreamLocale = normalized;
+    return session.upstreamLocale;
+  }
   private boot(url: string, session?: PageSession) {
     const page = new URL(url);
     const effectiveHudLocale = this.effectiveHudLocale();
     const languageMode = this.paused ? 'en' : (this.locale === 'zh-Hans' ? 'zh' : this.locale);
     const fullTranslation = this.shouldUseFullTranslation(session);
-    const key = `${page.origin}${page.pathname}:${this.options.dictionary.version}:${fullTranslation}:${this.hudEnabled}:${this.paused}:${effectiveHudLocale}`;
+    const activeDictionary = this.effectiveDictionary(session?.bundleSha256 ?? this.status.bundleSha256);
+    const key = `${page.origin}${page.pathname}:${activeDictionary.version}:${fullTranslation}:${this.hudEnabled}:${this.paused}:${effectiveHudLocale}`;
     const cached = this.bootCache.get(key);
     if (cached) return cached;
-    const source = `delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;delete globalThis.__GRAVITYBOX_ATTACH_HUD__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin: page.origin, path: page.pathname, dictionary: this.options.dictionary, conservative:!fullTranslation,runtimeId:this.runtimeId,shortcutEnabled:this.options.shortcutEnabled!==false,hudEnabled:this.hudEnabled,translationEnabled:!this.paused,languageMode,locale:effectiveHudLocale,shellValidated:true })};\n${this.engine}`;
+    const source = `delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;delete globalThis.__GRAVITYBOX_ATTACH_HUD__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin: page.origin, path: page.pathname, dictionary: activeDictionary, conservative:!fullTranslation,runtimeId:this.runtimeId,shortcutEnabled:this.options.shortcutEnabled!==false,hudEnabled:this.hudEnabled,translationEnabled:!this.paused,languageMode,locale:effectiveHudLocale,shellValidated:true })};\n${this.engine}`;
     if (this.bootCache.size < 4) this.bootCache.set(key, source);
     return source;
   }
@@ -432,6 +466,13 @@ export class Controller {
         session.bundleSha256=bundle.hash;
         this.status.bundleSha256=bundle.hash;this.status.bundleCacheHit=bundle.cacheHit;this.status.unverifiedVersion=!this.verifiedBundle();
         if(bundle.source)this.initialBundle=bundle.source;
+        if(!this.paused&&this.locale==='zh-Hans'&&this.hasTargetDictionary&&bundle.hash){
+          const updated=await this.upstreamI18nOverlay.ensureForOrigin(new URL(frame.url).origin,bundle.hash,{
+            bundleSource:bundle.source,
+            appVersion:this.endpoint.appVersion,
+          });
+          if(updated)this.bootCache.clear();
+        }
       }
 
       session.url = frame.url;
@@ -463,9 +504,10 @@ export class Controller {
       if(this.dormant||this.stopped||session.detaching)return;
       const preservedManualEn = !this.paused && session.languageMode === 'en';
       const conservativeModeChanged = session.bootedConservative !== undefined && session.bootedConservative !== desiredConservative;
+      const activeDictionary = this.effectiveDictionary(session.bundleSha256 ?? this.status.bundleSha256);
       if (previous?.active&&previous.runtimeId===this.runtimeId&&!conservativeModeChanged) {
-        if (previous.version === this.options.dictionary.version) await session.cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.refresh()', session.contextId);
-        else await session.cdp.evaluate(`globalThis.__GRAVITYBOX_ENGINE_V1__.update(${JSON.stringify(this.options.dictionary)})`, session.contextId);
+        if (previous.version === activeDictionary.version) await session.cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.refresh()', session.contextId);
+        else await session.cdp.evaluate(`globalThis.__GRAVITYBOX_ENGINE_V1__.update(${JSON.stringify(activeDictionary)})`, session.contextId);
         const desiredLanguageMode = this.paused ? 'en' : preservedManualEn ? 'en' : (this.locale === 'zh-Hans' ? 'zh' : 'en');
         if (!this.paused && !this.options.fixture && previous.languageMode && previous.languageMode !== desiredLanguageMode) {
           await session.cdp.evaluate(`globalThis.__GRAVITYBOX_ENGINE_V1__?.toggleLanguage?.(${JSON.stringify(desiredLanguageMode)})`, session.contextId);
@@ -473,13 +515,16 @@ export class Controller {
       }
       else{if(previous?.active)await session.cdp.evaluate(this.hudEnabled?'globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true})':'(globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())',session.contextId);await session.cdp.evaluate(this.boot(session.url,session),session.contextId);session.bootedConservative=desiredConservative;if((this.options.fixture||preservedManualEn)&&!this.paused&&(previous?.languageMode==='en'||preservedManualEn))await session.cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__?.toggleLanguage?.("en")',session.contextId);}
       if (session.bootedConservative === undefined) session.bootedConservative = desiredConservative;
+      if (!this.options.fixture && !session.upstreamLocale) {
+        await this.probeUpstreamLocale(session).catch(() => {});
+      }
       let state: any;
       for (let i = 0; i < 10; i++) {
         state = await session.cdp.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__?.state()', session.contextId);
-        if (state?.version === this.options.dictionary.version) break;
+        if (state?.version === activeDictionary.version) break;
         await new Promise(r => setTimeout(r, 100));
       }
-      if (state?.version !== this.options.dictionary.version) throw new Error(this.t('controller.err.dict_version_unconfirmed'));
+      if (state?.version !== activeDictionary.version) throw new Error(this.t('controller.err.dict_version_unconfirmed'));
       session.languageMode=state.languageMode??'zh';
       const effectiveHudLocale = !this.paused && session.languageMode === 'en' ? 'en' : this.effectiveHudLocale();
       if (this.hudEnabled) {
@@ -522,13 +567,32 @@ export class Controller {
       if (this.lastInspectedSha === sha && this.lastInspectedDictVersion === this.options.dictionary.version) return;
       this.lastInspectedSha = sha;
 
-      const extracted =
-        this.lastInspectedBundle?.sha === sha
-          ? this.lastInspectedBundle.extracted
-          : extractUiStrings(source, { includeJsxRuntime: true });
+      let extracted: ExtractedString[];
+      if (this.lastInspectedBundle?.sha === sha) {
+        extracted = this.lastInspectedBundle.extracted;
+      } else {
+        const astExtracted = extractUiStrings(source, { includeJsxRuntime: true });
+        if (hasChromeI18nCatalog(source)) {
+          const i18nEn = await fetchI18nCatalogFromOrigin(origin, 'en', 6000);
+          extracted = i18nEn
+            ? mergeExtractedUiStrings(astExtracted, extractUiStringsFromI18nCatalog(i18nEn))
+            : astExtracted;
+        } else {
+          extracted = astExtracted;
+        }
+      }
       this.lastInspectedBundle = { sha, extracted };
+      const overlayLoaded =
+        hasChromeI18nCatalog(source) && !this.paused && this.locale === 'zh-Hans' && this.hasTargetDictionary
+          ? await this.upstreamI18nOverlay.ensureForOrigin(origin, sha, {
+              bundleSource: source,
+              appVersion,
+            })
+          : false;
+      if (overlayLoaded) this.bootCache.clear();
       this.lastInspectedDictVersion = this.options.dictionary.version;
-      const bundleCoverage = computeBundleDictionaryCoverage(extracted, this.options.dictionary);
+      const effectiveDict = this.effectiveDictionary(sha);
+      const bundleCoverage = computeBundleDictionaryCoverage(extracted, effectiveDict);
       const missing = bundleCoverage.missing;
       const highConfidenceAdaptive =
         bundleCoverage.total >= ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS &&
@@ -564,9 +628,12 @@ export class Controller {
 
       if (this.stopped || this.paused) return;
       const isVerified = this.verifiedBundle();
-      if (!isVerified && highConfidenceAdaptive && !this.dormant) {
-        const upgradeTargets = [...this.pages.values()].filter(
-          (s) => !s.detaching && s.bundleSha256 === sha && s.domContractPassed && s.bootedConservative === true
+      if (!this.dormant && (overlayLoaded || (!isVerified && highConfidenceAdaptive))) {
+        const upgradeTargets = [...this.pages.values()].filter((s) =>
+          !s.detaching && (
+            (overlayLoaded && (!s.bundleSha256 || s.bundleSha256 === sha)) ||
+            (!isVerified && highConfidenceAdaptive && s.bundleSha256 === sha && s.domContractPassed && s.bootedConservative === true)
+          )
         );
         if (upgradeTargets.length > 0) {
           this.bootCache.clear();
@@ -599,7 +666,8 @@ export class Controller {
   private async applyDictionary(dictionary: Dictionary) {
     this.options.dictionary = dictionary;
     if (this.lastInspectedBundle) {
-      const bundleCoverage = computeBundleDictionaryCoverage(this.lastInspectedBundle.extracted, dictionary);
+      const effectiveDict = this.effectiveDictionary(this.lastInspectedBundle.sha);
+      const bundleCoverage = computeBundleDictionaryCoverage(this.lastInspectedBundle.extracted, effectiveDict);
       const highConfidenceAdaptive =
         bundleCoverage.total >= ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS &&
         bundleCoverage.coverage >= ADAPTIVE_FULL_TRANSLATION_MIN_COVERAGE;

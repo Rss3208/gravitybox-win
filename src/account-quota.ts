@@ -141,6 +141,7 @@ export interface TokenData {
   session_id?: string | null;
   is_gcp_tos: boolean;
   id_token?: string | null;
+  unified?: boolean;
 }
 
 export interface QuotaBucket {

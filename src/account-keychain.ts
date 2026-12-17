@@ -5,7 +5,29 @@ import { getPlatform } from './platform/index.js';
 
 const execFileAsync = promisify(execFile);
 
+export type KeychainPayloadEncoding = 'go-keyring-base64' | 'raw';
+
+export const ANTIGRAVITY_KEYCHAIN_SERVICE = 'gemini';
+export const ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY = 'antigravity';
+export const ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED = 'antigravity-unified';
+export const ANTIGRAVITY_UNIFIED_SESSION_FLAG_KEYRING = 'antigravity-unified-session';
+export const ANTIGRAVITY_UNIFIED_SESSION_FLAG_FILE = 'jetski-standalone-oauth-token-unified-session';
+export const ANTIGRAVITY_LEGACY_TOKEN_FILE = 'jetski-standalone-oauth-token';
+export const ANTIGRAVITY_UNIFIED_TOKEN_FILE = 'jetski-standalone-oauth-token-unified';
+export const ANTIGRAVITY_KEYRING_UNAVAILABLE_MARKER = 'antigravity-keyring-unavailable';
+
+export function isUnifiedOauthAccount(acc: { token?: { unified?: boolean } } | null | undefined): boolean {
+  return acc?.token?.unified === true;
+}
+
+export function getAntigravityKeychainAccount(acc: { token?: { unified?: boolean } } | null | undefined): string {
+  return isUnifiedOauthAccount(acc)
+    ? ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED
+    : ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY;
+}
+
 export interface KeychainAdapter {
+  readonly payloadEncoding?: KeychainPayloadEncoding;
   readPassword(service: string, account: string): Promise<string | null>;
   writePassword(service: string, account: string, password: string): Promise<void>;
   deletePassword(service: string, account: string): Promise<void>;
@@ -127,6 +149,7 @@ export interface KeychainSyncAccount {
     project_id?: string | null;
     is_gcp_tos?: boolean;
     id_token?: string | null;
+    unified?: boolean;
   };
 }
 
@@ -155,17 +178,31 @@ export function buildGoOauthPayload(acc: KeychainSyncAccount): string {
     },
     ...(acc.token.is_gcp_tos ? {} : { auth_method: 'consumer' }),
     id_token_email: acc.email,
+    ...(acc.token.unified === true ? { unified: true } : {}),
   });
 }
 
+export function encodeKeychainOauthPayload(
+  acc: KeychainSyncAccount,
+  encoding: KeychainPayloadEncoding = 'go-keyring-base64'
+): string {
+  const payload = buildGoOauthPayload(acc);
+  if (encoding === 'raw') return payload;
+  const b64 = Buffer.from(payload, 'utf8').toString('base64');
+  return `go-keyring-base64:${b64}`;
+}
+
 /**
- * 将指定账号写入系统凭据存储 (gemini/antigravity) 免密持久化
+ * 将指定账号写入系统凭据存储 (gemini/antigravity 或 gemini/antigravity-unified) 免密持久化
  */
 export async function syncAccountToKeychain(
   acc: KeychainSyncAccount,
   keychain: KeychainAdapter = new SystemKeychainAdapter()
 ): Promise<void> {
-  const payload = buildGoOauthPayload(acc);
-  const b64 = Buffer.from(payload, 'utf8').toString('base64');
-  await keychain.writePassword('gemini', 'antigravity', `go-keyring-base64:${b64}`);
+  const encoding: KeychainPayloadEncoding = keychain.payloadEncoding ?? 'go-keyring-base64';
+  await keychain.writePassword(
+    ANTIGRAVITY_KEYCHAIN_SERVICE,
+    getAntigravityKeychainAccount(acc),
+    encodeKeychainOauthPayload(acc, encoding),
+  );
 }

@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "dictionaryBaseSha256": "078cb4bafc6e088a3937f39f276e99de2d07dd18811436cdca4dd08779987446",
   "note": "历史快照的结构和完整性基准；不能替代原始官方字节或历史AST重提取证据",
   "versions": {
     "2.23.0": {
@@ -99,6 +100,48 @@
       "extractor": "typescript-ast-v2",
       "trust": "explicit-byte-extraction",
       "byteVerifiedAt": "2026-11-18T09:04:35.256Z"
+    },
+    "2.34.0": {
+      "bundleSha256": "d52ce739c15044c02a32e1b9df62bfe39dd8164c70a2ab783540e6ed5e070251",
+      "snapshotSha256": "0d0951773472127e0160a4a2b67f1240989def5dee6de7045e6d79220b76d970",
+      "extractor": "typescript-ast-v2",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-11-22T04:38:04.931Z"
+    },
+    "2.35.2": {
+      "bundleSha256": "494f0599aa61a7fa97eea7d5d7ab6cd14ddf05866a0bfb0c709a2d75ddfcb58c",
+      "snapshotSha256": "8100ddd4999d54133f7decd757dfe5627465c5d5df7c95b3a0a6998b1a5ad507",
+      "extractor": "typescript-ast-v2",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-11-27T03:03:38.265Z"
+    },
+    "2.36.0": {
+      "bundleSha256": "8308222d320d1fc27088a886e94e10ff5866ac0ecffd3a4cef07c3c2837eeb55",
+      "snapshotSha256": "7808e4985995e831c4ed6a9aaef4b2f8b371b9a49ad9eccf24935d7ac6d70177",
+      "extractor": "typescript-ast-v2",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-11-28T03:51:34.199Z"
+    },
+    "2.38.0": {
+      "bundleSha256": "5c455c02c5337713c3985d452f9b6bf7a476c07af6baf57f826097d41ea4dbd3",
+      "snapshotSha256": "6b6f37882309cd1a82dadbb16006ca9afd5639159d59789d34b695696251bdd1",
+      "extractor": "typescript-ast-v3",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-12-04T07:53:49.033Z"
+    },
+    "2.40.0": {
+      "bundleSha256": "a6b3efbc4b393dcf85219a31d66e27cedc233cfc83312e1e9765db76b4fb37e8",
+      "snapshotSha256": "d6e22da3eaff6915cb984c84f0397e7a7649cdc83d7fdf4ce92920d057662f43",
+      "extractor": "typescript-ast-v3",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-12-12T01:03:18.182Z"
+    },
+    "2.41.1": {
+      "bundleSha256": "2247c7df07f9863acd02d892f42d6f7510dca8bd547743c2d544a5f427185565",
+      "snapshotSha256": "5742affa6a53d1ceb0d771606d78ab6dd9f970ced4a2241b1ff274d055838c14",
+      "extractor": "i18n-catalog-v1",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-12-15T07:00:08.624Z"
     }
   }
 }

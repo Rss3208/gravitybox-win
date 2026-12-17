@@ -16,6 +16,11 @@ import { ProtobufReader } from './protobuf.js';
 import { decodeTopicRow } from './account-state.js';
 import { getPlatform } from './platform/index.js';
 import {
+  ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY,
+  ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED,
+  ANTIGRAVITY_KEYCHAIN_SERVICE,
+  ANTIGRAVITY_LEGACY_TOKEN_FILE,
+  ANTIGRAVITY_UNIFIED_TOKEN_FILE,
   MockKeychainAdapter,
   SystemKeychainAdapter,
   buildGoOauthPayload,
@@ -23,6 +28,7 @@ import {
   syncAccountToKeychain,
   type KeychainAdapter,
 } from './account-keychain.js';
+import { isUnifiedSessionFlagPresent } from './account-switch-slots.js';
 import {
   CloudQuotaAuthorityError,
   clearLiveEndpointCache,
@@ -730,6 +736,7 @@ export class AccountsManager {
       const isGcpTos = data.isGcpTos !== undefined ? data.isGcpTos : (data.is_gcp_tos !== undefined ? data.is_gcp_tos : (data.token?.is_gcp_tos !== undefined ? data.token.is_gcp_tos : data.token?.isGcpTos));
       const idToken = data.idToken !== undefined ? data.idToken : (data.id_token !== undefined ? data.id_token : (data.token?.id_token !== undefined ? data.token.id_token : data.token?.idToken));
       const tokenType = data.token_type ?? data.tokenType ?? data.token?.token_type ?? data.token?.tokenType;
+      const unified = data.unified !== undefined ? Boolean(data.unified) : (data.token?.unified !== undefined ? Boolean(data.token.unified) : undefined);
 
       if (existingSummary) {
         const existing = (await this.getAccount(existingSummary.id))!;
@@ -797,6 +804,7 @@ export class AccountsManager {
             oauth_client_key: oauthClientKey !== undefined ? oauthClientKey : existing.token.oauth_client_key,
             is_gcp_tos: isGcpTos !== undefined ? Boolean(isGcpTos) : existing.token.is_gcp_tos,
             id_token: idToken !== undefined ? idToken : existing.token.id_token,
+            ...(unified !== undefined ? (unified ? { unified: true } : { unified: undefined }) : {}),
           },
         };
       } else {
@@ -824,6 +832,7 @@ export class AccountsManager {
             oauth_client_key: oauthClientKey ?? null,
             is_gcp_tos: Boolean(isGcpTos ?? false),
             id_token: idToken ?? null,
+            ...(unified === true ? { unified: true } : {}),
           },
           device_profile: generateDeviceProfile(),
           quota: null,
@@ -1749,7 +1758,11 @@ export class AccountsManager {
     }
   }
 
-  private static buildExtractedOAuthToken(rawToken: any, fallbackEmail: string | null): { token: TokenData; email: string | null } {
+  private static buildExtractedOAuthToken(
+    rawToken: any,
+    fallbackEmail: string | null,
+    options?: { unified?: boolean },
+  ): { token: TokenData; email: string | null } {
     const nowSec = Math.floor(Date.now() / 1000);
     const explicitTs = AccountsManager.parseExplicitExpiryTimestamp(rawToken.expiry_timestamp, rawToken.expiry);
     const accessToken = typeof rawToken.access_token === 'string' ? rawToken.access_token : '';
@@ -1762,6 +1775,7 @@ export class AccountsManager {
       accessToken === 'pending_refresh';
     const expiryTs = explicitTs ?? (hasZeroExpiry ? 0 : nowSec + (Number(rawToken.expires_in) || 3600));
     const email = rawToken.email || fallbackEmail || null;
+    const isUnified = options?.unified === true || rawToken.unified === true;
     return {
       token: {
         access_token: accessToken,
@@ -1773,6 +1787,7 @@ export class AccountsManager {
         project_id: rawToken.project_id || null,
         is_gcp_tos: Boolean(rawToken.is_gcp_tos),
         id_token: rawToken.id_token || null,
+        ...(isUnified ? { unified: true } : {}),
       },
       email,
     };
@@ -1831,53 +1846,92 @@ export class AccountsManager {
 
     let extractedToken: TokenData | null = null;
     let extractedEmail: string | null = null;
+    const geminiDir = join(homeDir, '.gemini');
+    const unifiedFlagActive = allowHostSessionFiles ? await isUnifiedSessionFlagPresent(geminiDir) : false;
 
-    const readSessionToken = async () => {
-      if (!allowHostSessionFiles) return;
-      const candidates = [
-        join(homeDir, '.gemini', 'jetski-standalone-oauth-token'),
-        join(homeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-      ];
+    type SlotReadResult = { token: TokenData; email: string | null };
+
+    const readSessionTokenFromSlot = async (slot: 'legacy' | 'unified'): Promise<SlotReadResult | null> => {
+      if (!allowHostSessionFiles) return null;
+      const candidates = slot === 'unified'
+        ? [join(geminiDir, ANTIGRAVITY_UNIFIED_TOKEN_FILE)]
+        : [
+            join(geminiDir, ANTIGRAVITY_LEGACY_TOKEN_FILE),
+            join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+          ];
       for (const p of candidates) {
         try {
           const raw = await readFile(p, 'utf8');
           const json = JSON.parse(raw);
           const t = json.token || json;
           if (t?.refresh_token) {
-            const parsed = AccountsManager.buildExtractedOAuthToken(t, json.id_token_email || null);
-            extractedToken = parsed.token;
-            extractedEmail = parsed.email;
-            return;
+            return AccountsManager.buildExtractedOAuthToken(t, json.id_token_email || null, {
+              unified: slot === 'unified' || json.unified === true,
+            });
           }
         } catch {}
       }
+      return null;
     };
 
-    // 1. 若在沙箱目录下，优先读取沙箱 session 文件，避免越界读取宿主真实 Keychain
-    if (isSandboxHome) {
-      await readSessionToken();
-    }
-
-    // 2. Keychain 优先读取 (显式传入 keychain 或非沙箱模式)
-    if (!extractedToken && allowHostKeychain) {
+    const readKeychainSlot = async (slot: 'legacy' | 'unified'): Promise<SlotReadResult | null> => {
+      if (!allowHostKeychain) return null;
       const keychain = options?.keychain ?? new SystemKeychainAdapter();
+      const accountName = slot === 'unified'
+        ? ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED
+        : ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY;
       try {
-        const pass = await keychain.readPassword('gemini', 'antigravity');
+        const pass = await keychain.readPassword(ANTIGRAVITY_KEYCHAIN_SERVICE, accountName);
         const raw = decodeKeychainSecretToJson(pass);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed?.token?.refresh_token) {
-            const extracted = AccountsManager.buildExtractedOAuthToken(parsed.token, parsed.id_token_email || null);
-            extractedToken = extracted.token;
-            extractedEmail = extracted.email;
+            return AccountsManager.buildExtractedOAuthToken(parsed.token, parsed.id_token_email || null, {
+              unified: slot === 'unified' || parsed.unified === true,
+            });
           }
         }
       } catch {}
+      return null;
+    };
+
+    // 与官方 Antigravity 2.40.0 slottedTokenStorage.active() 保持同序
+    const slotOrder: ReadonlyArray<'legacy' | 'unified'> = unifiedFlagActive
+      ? ['unified', 'legacy']
+      : ['legacy', 'unified'];
+
+    // 1. 若在沙箱目录下，优先读取沙箱 session 文件，避免越界读取宿主真实 Keychain
+    if (isSandboxHome) {
+      for (const slot of slotOrder) {
+        if (extractedToken) break;
+        const found = await readSessionTokenFromSlot(slot);
+        if (found) {
+          extractedToken = found.token;
+          extractedEmail = found.email;
+        }
+      }
+    }
+
+    // 2. 按活跃槽位优先级读取系统凭据库 (显式传入 keychain 或非沙箱模式)
+    for (const slot of slotOrder) {
+      if (extractedToken) break;
+      const found = await readKeychainSlot(slot);
+      if (found) {
+        extractedToken = found.token;
+        extractedEmail = found.email;
+      }
     }
 
     // 3. 检查本地 session 文件 (非沙箱模式回退)
     if (!extractedToken) {
-      await readSessionToken();
+      for (const slot of slotOrder) {
+        if (extractedToken) break;
+        const found = await readSessionTokenFromSlot(slot);
+        if (found) {
+          extractedToken = found.token;
+          extractedEmail = found.email;
+        }
+      }
     }
 
     // 4. 检查 state.vscdb：在非沙箱模式下始终核对以防旧 Keychain 掩盖较新会话，在沙箱模式下仅读取显式指定的目标配置目录
@@ -1996,6 +2050,7 @@ export class AccountsManager {
               project_id: winner.project_id || loser.project_id || entProjectId || null,
               id_token: winner.id_token || loser.id_token || null,
               is_gcp_tos: Boolean(winner.is_gcp_tos || loser.is_gcp_tos),
+              ...(winner.unified === true || loser.unified === true ? { unified: true } : {}),
             };
             extractedEmail = extractedEmail || candidateEmail || null;
           }
@@ -2135,6 +2190,7 @@ export class AccountsManager {
       projectId: extractedToken.project_id || undefined,
       isGcpTos: extractedToken.is_gcp_tos,
       idToken: extractedToken.id_token || undefined,
+      unified: extractedToken.unified === true ? true : false,
     });
 
     if (liveQuota) {
@@ -2609,12 +2665,22 @@ export class AccountsManager {
     }
     if (!detected) {
       try {
-        const pass = await new SystemKeychainAdapter().readPassword('gemini', 'antigravity');
-        const raw = decodeKeychainSecretToJson(pass);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          const email = parsed?.token?.email || parsed?.id_token_email;
-          if (typeof email === 'string' && /^[^\s@]+@[^\s@]+$/.test(email)) detected = email;
+        const keychain = new SystemKeychainAdapter();
+        const unifiedActive = await isUnifiedSessionFlagPresent(getPlatform().getDefaultPaths().defaultGeminiDir);
+        const accounts = unifiedActive
+          ? [ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED, ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY]
+          : [ANTIGRAVITY_KEYCHAIN_ACCOUNT_LEGACY, ANTIGRAVITY_KEYCHAIN_ACCOUNT_UNIFIED];
+        for (const accountName of accounts) {
+          const pass = await keychain.readPassword(ANTIGRAVITY_KEYCHAIN_SERVICE, accountName);
+          const raw = decodeKeychainSecretToJson(pass);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const email = parsed?.token?.email || parsed?.id_token_email;
+            if (typeof email === 'string' && /^[^\s@]+@[^\s@]+$/.test(email)) {
+              detected = email;
+              break;
+            }
+          }
         }
       } catch {}
     }
