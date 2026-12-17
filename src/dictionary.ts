@@ -446,6 +446,12 @@ export function dictionaryFromEntries(entries: Record<string, string>, templateR
 const TEMPLATE_RULES_FILE = 'template-rules.json';
 const MAX_LAYER_FILE_CACHE_ENTRIES = 32;
 const layerFileCache = new Map<string, { mtimeMs: number; size: number; validated: Record<string, string> }>();
+/** 非序列化侧表：记录来自 win32.json / 版本层 / 用户层的高优词条，确保 2.41.1+ 官方实时叠加不会覆盖它们（ADR-UPG-005）。 */
+const DICTIONARY_HIGH_PRIORITY_OVERRIDES = new WeakMap<Dictionary, Record<string, string>>();
+
+export function getDictionaryPriorityOverrides(dict: Dictionary | undefined): Record<string, string> | undefined {
+  return dict ? DICTIONARY_HIGH_PRIORITY_OVERRIDES.get(dict) : undefined;
+}
 
 function setLayerFileCacheEntry(filePath: string, entry: { mtimeMs: number; size: number; validated: Record<string, string> }): void {
   layerFileCache.delete(filePath);
@@ -528,7 +534,18 @@ export async function loadDictionaryLayers(
   }
   for(const key of Object.keys(entries)){const context=decodeScopedKey(key);if(context&&personalGlobals.has(context.key.toLowerCase())&&!sources[key]?.endsWith('个人覆盖.json')){delete entries[key];delete sources[key];}}
   const mergedRules = templateRuleByKey.size > 0 ? [...templateRuleByKey.values()] : undefined;
-  return { dictionary: dictionaryFromEntries(entries, mergedRules), overrode, files, sources };
+  const dictionary = dictionaryFromEntries(entries, mergedRules);
+  const highPriority: Record<string, string> = {};
+  for (const [key, info] of owner.entries()) {
+    if (!Object.hasOwn(entries, key)) continue;
+    if (info.dir === userDir || info.file.toLowerCase() !== 'base.json') {
+      highPriority[key] = entries[key]!;
+    }
+  }
+  if (Object.keys(highPriority).length > 0) {
+    DICTIONARY_HIGH_PRIORITY_OVERRIDES.set(dictionary, highPriority);
+  }
+  return { dictionary, overrode, files, sources };
 }
 
 export async function resolveDictionaryForLocale(baseDir: string, locale: string): Promise<{ baseDir: string; hasTargetDictionary: boolean }> {
