@@ -94,7 +94,13 @@ function mergeIntervalProvenance(
   iv: ApiPricingInterval,
   baseProv?: ApiPricing['provenance']
 ): ApiPricing['provenance'] | undefined {
-  if (!baseProv) return iv.provenance;
+  if (!baseProv) {
+    if (!iv.provenance && !iv.validFrom && !iv.validUntil) return undefined;
+    const prov: NonNullable<ApiPricing['provenance']> = { ...(iv.provenance ?? {}) };
+    if (!prov.validUntil && iv.validUntil) prov.validUntil = iv.validUntil;
+    if (!prov.validFrom && iv.validFrom) prov.validFrom = iv.validFrom;
+    return prov;
+  }
   const mergedProv: NonNullable<ApiPricing['provenance']> = {
     ...baseProv,
     ...(iv.provenance ?? {}),
@@ -189,6 +195,11 @@ export function resolvePricingForTimestamp(
 
   const baseProv = !Array.isArray(entry) ? entry.provenance : undefined;
   const mergedProvenance = mergeIntervalProvenance(match, baseProv);
+  const cwSource = match.cacheWrite !== undefined
+    ? match.cacheWrite
+    : !Array.isArray(entry) && entry.cacheWrite !== undefined
+      ? entry.cacheWrite
+      : undefined;
   const tierSource = match.contextTiers !== undefined
     ? match.contextTiers
     : !Array.isArray(entry) && entry.contextTiers !== undefined
@@ -200,10 +211,9 @@ export function resolvePricingForTimestamp(
     input: match.input,
     output: match.output,
     cached: match.cached,
-    ...(match.cacheWrite !== undefined ? { cacheWrite: match.cacheWrite } : {}),
+    ...(cwSource !== undefined ? { cacheWrite: cwSource } : {}),
     ...(tierSource !== undefined ? { contextTiers: tierSource } : {}),
     provenance: mergedProvenance,
-    ...(entry && !Array.isArray(entry) && entry.intervals ? { intervals: entry.intervals } : {}),
   };
 }
 
@@ -394,10 +404,16 @@ export function mergePricingEntries(
             iv.provenance = mergeIntervalProvenance(iv, baseProv);
           }
         } else {
+          const hasIncomingIntervals = Array.isArray(incoming.intervals) && incoming.intervals.length > 0;
+          const sanitizedBaseProv: NonNullable<ApiPricing['provenance']> = { ...baseProv };
+          if (!hasIncomingIntervals) {
+            delete sanitizedBaseProv.validFrom;
+            delete sanitizedBaseProv.validUntil;
+          }
           if (incoming.provenance) {
-            incoming.provenance = { ...baseProv, ...incoming.provenance };
+            incoming.provenance = { ...sanitizedBaseProv, ...incoming.provenance };
           } else {
-            incoming.provenance = { ...baseProv };
+            incoming.provenance = sanitizedBaseProv;
           }
           if (Array.isArray(incoming.intervals)) {
             for (const iv of incoming.intervals) {
