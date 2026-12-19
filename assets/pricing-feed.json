@@ -1,7 +1,7 @@
 {
-  "version": "2026-12-10-r1",
+  "version": "2026-12-19",
   "schema": 1,
-  "updatedAt": "2026-12-10T06:30:00Z",
+  "updatedAt": "2026-12-19T01:05:33Z",
   "source": "https://raw.githubusercontent.com/Rss3208/gravitybox-win/main/assets/pricing-feed.json",
   "aliases": {
     "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
@@ -46,9 +46,6 @@
     "MODEL_PLACEHOLDER_M681": "gemini-4-argon"
   },
   "activeModels": [
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
     "claude-opus-5-5",
     "claude-sonnet-5-5"
   ],
