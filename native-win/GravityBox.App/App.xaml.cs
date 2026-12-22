@@ -62,6 +62,32 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        string stateDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GravityBox");
+
+        // ADR-FO-002: Must validate and launch official Antigravity BEFORE acquiring single-instance mutex.
+        bool launchedByCompanion = false;
+        if (GravityBox.Win32.CompanionLaunchHelper.ParseProcessArgs(e.Args).IsCompanionLaunch)
+        {
+            var (customAntigravityPath, configuredLang) = CompanionLauncher.TryReadConfigHints(stateDir);
+            var outcome = CompanionLauncher.TryHandleCompanionLaunch(
+                e.Args,
+                configuredCustomPath: customAntigravityPath,
+                configuredLanguage: configuredLang);
+            launchedByCompanion = outcome.Handled;
+            if (!outcome.AntigravityLaunched)
+            {
+                System.Windows.MessageBox.Show(
+                    outcome.ErrorMessage ?? "Failed to launch official Antigravity.",
+                    "GravityBox",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                Shutdown(1);
+                return;
+            }
+        }
+
         _singleInstanceMutex = new Mutex(initiallyOwned: true, @"Local\GravityBox-SingleInstance", out bool createdNew);
         if (!createdNew)
         {
@@ -69,11 +95,8 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        bool minimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+        bool minimized = launchedByCompanion || e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         string baseDir = AppContext.BaseDirectory;
-        string stateDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "GravityBox");
         string logDir = Path.Combine(stateDir, "logs");
         string i18nDir = Path.Combine(baseDir, "assets", "i18n");
         string iconPath = Path.Combine(baseDir, "assets", "AppIcon.ico");
@@ -90,6 +113,10 @@ public partial class App : System.Windows.Application
             PreferredLocale = config.Value.AppLanguage,
         };
         _lifecycle = new LifecycleSyncService();
+        if (launchedByCompanion)
+        {
+            _lifecycle.SuppressLifecycleAutoQuit(CompanionLauncher.StartupAutoQuitGracePeriod);
+        }
         _lifecycle.AutoExitRequested += () => Dispatcher.Invoke(() => _ = ShutdownAppAsync());
         _updateManager = new AppUpdateManager("1.2.0");
 
