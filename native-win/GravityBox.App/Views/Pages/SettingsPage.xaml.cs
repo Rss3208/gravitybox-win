@@ -37,6 +37,11 @@ public partial class SettingsPage : UserControl
         if (DataContext is SettingsViewModel vm) vm.SetLaunchAtLogin(vm.LaunchAtLogin);
     }
 
+    private async void OnFollowLaunchClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is SettingsViewModel vm) await vm.SetFollowAntigravityLaunchAsync(vm.FollowAntigravityLaunch);
+    }
+
     private void OnLifecycleSyncClick(object sender, RoutedEventArgs e)
     {
         if (DataContext is SettingsViewModel vm) vm.SetSyncAntigravityLifecycle(vm.SyncAntigravityLifecycle);
