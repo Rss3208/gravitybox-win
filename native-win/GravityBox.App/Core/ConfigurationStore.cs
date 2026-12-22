@@ -32,6 +32,9 @@ public sealed class AppConfiguration
     [JsonPropertyName("syncAntigravityLifecycle")]
     public bool SyncAntigravityLifecycle { get; set; } = false;
 
+    [JsonPropertyName("followAntigravityLaunch")]
+    public bool FollowAntigravityLaunch { get; set; } = false;
+
     [JsonPropertyName("autoUpdateEnabled")]
     public bool AutoUpdateEnabled { get; set; } = false;
 

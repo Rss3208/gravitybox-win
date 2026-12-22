@@ -1137,7 +1137,10 @@ async function run() {
             });
             return;
           }
-          const shortcuts = await platform.scanAntigravityShortcuts(layout.executablePath, stateDir);
+          const companionExePath = typeof parsed.companionExePath === 'string' && parsed.companionExePath.trim()
+            ? parsed.companionExePath.trim()
+            : undefined;
+          const shortcuts = await platform.scanAntigravityShortcuts(layout.executablePath, stateDir, companionExePath);
           reply({
             ok: true,
             officialExePath: layout.executablePath,
@@ -1384,9 +1387,19 @@ async function run() {
               reply({ ok: false, unsupported: true, updated: [], skipped: [], failed: [] });
               return;
             }
+            if (parsed.mode !== undefined && parsed.mode !== 'debug-port' && parsed.mode !== 'companion') {
+              throw new Error('Invalid shortcut apply mode');
+            }
+            const mode = parsed.mode === 'companion' ? 'companion' : 'debug-port';
+            const companionExePath = typeof parsed.companionExePath === 'string' && parsed.companionExePath.trim()
+              ? parsed.companionExePath.trim()
+              : undefined;
+            if (mode === 'companion' && !companionExePath) {
+              throw new Error('Valid companionExePath is required for companion mode');
+            }
             const layout = platform.resolveAppLayout(appPath);
             const paths = Array.isArray(parsed.paths) ? parsed.paths.map(String) : undefined;
-            const res = await platform.applyShortcutDebugPort(paths, stateDir, layout.executablePath);
+            const res = await platform.applyShortcutDebugPort(paths, stateDir, layout.executablePath, { mode, companionExePath });
             reply({ ok: true, ...res });
             return;
           }

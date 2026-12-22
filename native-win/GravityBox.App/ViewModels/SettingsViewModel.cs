@@ -17,7 +17,17 @@ public sealed record ShortcutStatusItem(
     string Name,
     string Arguments,
     bool HasDebugPort,
-    bool HasBackup);
+    bool HasBackup,
+    string Mode = "official",
+    string ModeDisplayText = "未配置",
+    bool CompanionExeStale = false,
+    bool HostResetDetected = false,
+    string TargetPath = "")
+{
+    public string TargetAndArgsDisplay => string.IsNullOrWhiteSpace(TargetPath)
+        ? Arguments
+        : (string.IsNullOrWhiteSpace(Arguments) ? TargetPath : $"{TargetPath} {Arguments}");
+}
 
 public sealed partial class SettingsViewModel : ObservableObject
 {
@@ -25,6 +35,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly ConfigurationStore _config;
     private readonly L10nService _l10n;
     private readonly LifecycleSyncService _lifecycle;
+    private readonly string? _companionExePathOverride;
 
     [ObservableProperty]
     private string _selectedLanguage;
@@ -43,6 +54,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _syncAntigravityLifecycle;
+
+    [ObservableProperty]
+    private bool _followAntigravityLaunch;
 
     // Maintenance state
     [ObservableProperty]
@@ -103,12 +117,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         IBackendBridge bridge,
         ConfigurationStore config,
         L10nService l10n,
-        LifecycleSyncService lifecycle)
+        LifecycleSyncService lifecycle,
+        string? companionExePath = null)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _l10n = l10n ?? throw new ArgumentNullException(nameof(l10n));
         _lifecycle = lifecycle ?? throw new ArgumentNullException(nameof(lifecycle));
+        _companionExePathOverride = string.IsNullOrWhiteSpace(companionExePath) ? null : companionExePath.Trim();
 
         _selectedLanguage = L10nService.NormalizeLanguageCode(_config.Value.AppLanguage);
         _hudEnabled = _config.Value.HudEnabled;
@@ -116,7 +132,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         _autoPricingSyncEnabled = _config.Value.AutoPricingSyncEnabled;
         _launchAtLogin = _config.Value.LaunchAtLogin;
         _syncAntigravityLifecycle = _config.Value.SyncAntigravityLifecycle;
+        _followAntigravityLaunch = _config.Value.FollowAntigravityLaunch;
     }
+
+    private string? ResolveCompanionExePath() => _companionExePathOverride ?? Environment.ProcessPath;
 
     partial void OnQuotaRefreshMinutesChanged(int value)
     {
@@ -209,6 +228,98 @@ public sealed partial class SettingsViewModel : ObservableObject
         _config.Update(c => c.SyncAntigravityLifecycle = enabled);
     }
 
+    public async Task SetFollowAntigravityLaunchAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        UiDispatch.Run(() => ErrorBanner = null);
+
+        if (enabled)
+        {
+            string? companionExePath = ResolveCompanionExePath();
+            if (string.IsNullOrWhiteSpace(companionExePath))
+            {
+                _config.Update(c => c.FollowAntigravityLaunch = false);
+                UiDispatch.Run(() =>
+                {
+                    FollowAntigravityLaunch = false;
+                    ErrorBanner = "未能识别当前 GravityBox.exe 路径，无法启用联动自启";
+                });
+                return;
+            }
+
+            try
+            {
+                var res = await _bridge.SendAsync(
+                    "shortcut_apply",
+                    new JsonObject
+                    {
+                        ["confirmed"] = true,
+                        ["mode"] = "companion",
+                        ["companionExePath"] = companionExePath,
+                    },
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+
+                bool ok = res["ok"].AsBool() != false;
+                int updatedCount = res["updated"]?.AsArray()?.Count ?? 0;
+                int skippedCount = res["skipped"]?.AsArray()?.Count ?? 0;
+                int failedCount = res["failed"]?.AsArray()?.Count ?? 0;
+                int effectiveCount = updatedCount + skippedCount;
+
+                if (!ok || effectiveCount == 0)
+                {
+                    string errMsg = !ok
+                        ? (res["error"].AsString() ?? "启用联动自启失败")
+                        : (failedCount > 0
+                            ? "所有快捷方式更新失败，已自动回退开关"
+                            : "未检测到官方 Antigravity 快捷方式，无法启用联动自启");
+                    _config.Update(c => c.FollowAntigravityLaunch = false);
+                    UiDispatch.Run(() =>
+                    {
+                        FollowAntigravityLaunch = false;
+                        ErrorBanner = errMsg;
+                    });
+                    await ScanShortcutsCoreAsync(clearError: false, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                _config.Update(c => c.FollowAntigravityLaunch = true);
+                UiDispatch.Run(() => FollowAntigravityLaunch = true);
+                await ScanShortcutsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _config.Update(c => c.FollowAntigravityLaunch = false);
+                UiDispatch.Run(() =>
+                {
+                    FollowAntigravityLaunch = false;
+                    ErrorBanner = $"启用联动自启失败：{ex.Message}";
+                });
+            }
+            return;
+        }
+
+        bool disableFailed = false;
+        try
+        {
+            await _bridge.SendAsync(
+                "shortcut_apply",
+                new JsonObject
+                {
+                    ["confirmed"] = true,
+                    ["mode"] = "debug-port",
+                },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            disableFailed = true;
+            UiDispatch.Run(() => ErrorBanner = $"切换回直启模式时出现异常：{ex.Message}");
+        }
+
+        _config.Update(c => c.FollowAntigravityLaunch = false);
+        UiDispatch.Run(() => FollowAntigravityLaunch = false);
+        await ScanShortcutsCoreAsync(clearError: !disableFailed, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task SetAutoPricingSyncAsync(bool enabled, CancellationToken cancellationToken = default)
     {
         ErrorBanner = null;
@@ -219,10 +330,20 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task ScanShortcutsAsync(CancellationToken cancellationToken = default)
+    public Task ScanShortcutsAsync(CancellationToken cancellationToken = default)
+        => ScanShortcutsCoreAsync(clearError: true, cancellationToken);
+
+    private async Task ScanShortcutsCoreAsync(bool clearError, CancellationToken cancellationToken)
     {
-        UiDispatch.Run(() => ErrorBanner = null);
-        var res = await _bridge.SendAsync("shortcut_scan", cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (clearError)
+        {
+            UiDispatch.Run(() => ErrorBanner = null);
+        }
+        string? companionExePath = ResolveCompanionExePath();
+        JsonObject? scanParams = !string.IsNullOrWhiteSpace(companionExePath)
+            ? new JsonObject { ["companionExePath"] = companionExePath }
+            : null;
+        var res = await _bridge.SendAsync("shortcut_scan", scanParams, cancellationToken: cancellationToken).ConfigureAwait(false);
         var built = new List<ShortcutStatusItem>();
         var arr = res["shortcuts"]?.AsArray();
         if (arr != null)
@@ -231,19 +352,46 @@ public sealed partial class SettingsViewModel : ObservableObject
             {
                 var obj = node?.AsObject();
                 if (obj == null) continue;
+                bool hasDebugPort = obj["hasDebugPort"].AsBool();
+                bool isCompanion = obj["isCompanionLaunch"].AsBool();
+                string rawMode = obj["mode"].AsString() ?? string.Empty;
+                string mode = rawMode is "companion" or "debug-port" or "official"
+                    ? rawMode
+                    : (isCompanion ? "companion" : (hasDebugPort ? "debug-port" : "official"));
+                bool companionExeStale = obj["companionExeStale"].AsBool();
+                bool hostResetDetected = obj["hostResetDetected"].AsBool();
+                string modeDisplay = (companionExeStale || hostResetDetected)
+                    ? "需重新同步"
+                    : mode switch
+                    {
+                        "companion" => "联动自启",
+                        "debug-port" => "仅调试参数",
+                        _ => "未配置",
+                    };
+
                 built.Add(new ShortcutStatusItem(
                     obj["path"].AsString() ?? string.Empty,
                     obj["location"].AsString() ?? "custom",
                     obj["name"].AsString() ?? "Antigravity",
                     obj["arguments"].AsString() ?? string.Empty,
-                    obj["hasDebugPort"].AsBool(),
-                    obj["hasBackup"].AsBool()));
+                    hasDebugPort,
+                    obj["hasBackup"].AsBool(),
+                    mode,
+                    modeDisplay,
+                    companionExeStale,
+                    hostResetDetected,
+                    obj["targetPath"].AsString() ?? string.Empty));
             }
         }
-        int enabledCount = built.Count(s => s.HasDebugPort);
-        string summary = built.Count > 0
-            ? $"已扫描 {built.Count} 个快捷方式（{enabledCount} 个已启用无感调试参数）"
-            : "未检测到 Antigravity 官方快捷方式";
+
+        int companionCount = built.Count(s => s.Mode == "companion");
+        int debugPortCount = built.Count(s => s.Mode == "debug-port");
+        bool hasDrift = built.Any(s => s.CompanionExeStale || s.HostResetDetected);
+        string summary = built.Count == 0
+            ? "未检测到 Antigravity 官方快捷方式"
+            : (hasDrift
+                ? "检测到部分快捷方式路径变化或被 Antigravity 更新重置，点击管理一键重新同步"
+                : $"已扫描 {built.Count} 个快捷方式（{companionCount} 个联动自启，{debugPortCount} 个仅调试参数）");
 
         UiDispatch.Run(() =>
         {
@@ -254,11 +402,25 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    public async Task ApplyCompanionShortcutsAsync(CancellationToken cancellationToken = default)
+    {
+        await SetFollowAntigravityLaunchAsync(true, cancellationToken).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
     public async Task ApplyAllShortcutsAsync(CancellationToken cancellationToken = default)
     {
         UiDispatch.Run(() => ErrorBanner = null);
-        await _bridge.SendAsync("shortcut_apply", new JsonObject { ["confirmed"] = true }, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        await _bridge.SendAsync(
+            "shortcut_apply",
+            new JsonObject
+            {
+                ["confirmed"] = true,
+                ["mode"] = "debug-port",
+            },
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        _config.Update(c => c.FollowAntigravityLaunch = false);
+        UiDispatch.Run(() => FollowAntigravityLaunch = false);
         await ScanShortcutsAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -268,6 +430,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         UiDispatch.Run(() => ErrorBanner = null);
         await _bridge.SendAsync("shortcut_restore", new JsonObject { ["confirmed"] = true }, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
+        _config.Update(c => c.FollowAntigravityLaunch = false);
+        UiDispatch.Run(() => FollowAntigravityLaunch = false);
         await ScanShortcutsAsync(cancellationToken).ConfigureAwait(false);
     }
 

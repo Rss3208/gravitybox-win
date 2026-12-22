@@ -371,19 +371,31 @@ export function createWin32PlatformAdapter(options: Win32PlatformOptions = {}): 
     createKeychainAdapter(): KeychainAdapter {
       return new Win32CredentialAdapter(getHelper);
     },
-    async scanAntigravityShortcuts(officialExePath?: string, stateDir?: string): Promise<ShortcutEntry[]> {
+    async scanAntigravityShortcuts(
+      officialExePath?: string,
+      stateDir?: string,
+      companionExePath?: string
+    ): Promise<ShortcutEntry[]> {
       return scanShortcuts({
         helper: getHelper(),
         officialExePath,
         stateDir,
+        companionExePath,
       });
     },
-    async applyShortcutDebugPort(paths: string[] | undefined, stateDir: string, officialExePath?: string): Promise<ShortcutApplyResult> {
+    async applyShortcutDebugPort(
+      paths: string[] | undefined,
+      stateDir: string,
+      officialExePath?: string,
+      options?: { mode?: 'debug-port' | 'companion'; companionExePath?: string }
+    ): Promise<ShortcutApplyResult> {
       return applyShortcutDebugPortService({
         helper: getHelper(),
         stateDir,
         officialExePath,
         paths,
+        mode: options?.mode,
+        companionExePath: options?.companionExePath,
       });
     },
     async restoreShortcutDebugPort(stateDir: string, paths?: string[]): Promise<ShortcutRestoreResult> {

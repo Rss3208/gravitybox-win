@@ -147,9 +147,23 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="跟随 Antigravity 启停" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}" />
-                            <TextBlock Text="Antigravity 退出后自动停止本地服务并退出" Style="{StaticResource SecondaryLabelStyle}" />
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="打开 Antigravity 时自动启动 GravityBox" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="自动接管桌面/开始菜单/任务栏快捷方式，双击 Antigravity 图标时静默拉起 GravityBox（保留官方图标，不修改官方程序，随时一键还原；仅对快捷方式启动生效）" Style="{StaticResource SecondaryLabelStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" Style="{StaticResource DesignSwitchStyle}" IsChecked="{Binding FollowAntigravityLaunch, Mode=TwoWay}" Click="OnFollowLaunchClick" />
+                    </Grid>
+
+                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,0,0,12" />
+
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="Antigravity 退出后自动退出" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="Antigravity 关闭后自动停止本地服务并退出 GravityBox；与上方开关配合可实现零后台常驻" Style="{StaticResource SecondaryLabelStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" Style="{StaticResource DesignSwitchStyle}" IsChecked="{Binding SyncAntigravityLifecycle, Mode=TwoWay}" Click="OnLifecycleSyncClick" />
                     </Grid>

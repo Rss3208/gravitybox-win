@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### Added
+- **跟随 Antigravity 自动启动（内置快捷方式联动，`SDD-DES-WIN-003`）**：
+  - 新增 `CompanionLaunchHelper` 与 `CompanionLauncher`，支持 `GravityBox.exe --launch-antigravity --target "<Antigravity.exe>" -- [origArgs]`；在 `App.OnStartup` 获取 `Local\GravityBox-SingleInstance` 互斥锁**之前**先校验官方正式版 `Antigravity.exe` 白名单（拒绝 UNC、Insiders 与非白名单可执行文件）并通过 `ProcessStartInfo.ArgumentList` + `UseShellExecute = false` 透传原参数与拖放路径，冷启动强制静默驻留托盘并对 `LifecycleSyncService` 施加 15 秒防误退宽限期；
+  - 升级 `ShortcutManager.UpdateShortcut`（在 `IShellLinkW.SetPath` 前后自动快照并保护 `WorkingDirectory` 与 `IconLocation`，联动模式空图标显式锁定官方 `Antigravity.exe,0`），并扩展 `ScanShortcuts` 识别合法联动快捷方式且严格排除 `GravityBox.lnk` 与 `Insiders`；
+  - 升级 `GravityBox.WinHelper` 新增 `shortcut_update` RPC（目标白名单校验）及 `--restore-shortcuts` 卸载自还原（兼容 `schema: 1 / 2`，完整恢复 `TargetPath`、`Arguments`、`WorkingDirectory` 与 `IconLocation`）；
+  - 升级 `src/platform/shortcuts.ts` 与 `src/main.ts` IPC 至 `schema: 2` 备份（兼容读取 `schema: 1`、保留首次 `original*`），支持 `official ↔ debug-port ↔ companion` 三态迁移与 `companionExeStale` / `hostResetDetected` 漂移检测；
+  - 设置页新增「打开 Antigravity 时自动启动 GravityBox」开关并将原生命周期开关文案细化为「Antigravity 退出后自动退出」；「无感启动快捷方式管理」弹窗增加「当前模式」列与「启用联动自启（推荐）/ 仅补调试参数 / 一键还原全部」三按钮，同步补齐中英词条（`assets/i18n/zh-Hans.json`、`assets/i18n/en.json`）。
+
 ## [1.2.0] - 2026-12-17
 
 ### Added

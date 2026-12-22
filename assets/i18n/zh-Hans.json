@@ -816,7 +816,19 @@
     "settings.shortcut.btn_apply": "一键开启无感启动",
     "settings.shortcut.btn_restore": "还原原始快捷方式",
     "settings.shortcut.guide_title": "推荐开启「无感启动汉化」",
-    "settings.shortcut.guide_body": "Antigravity 2.33.0+ 默认关闭远程调试端口。授权后 GravityBox 将先备份您的桌面/开始菜单快捷方式，再附加 --remote-debugging-port=0，以后直接双击官方图标即可自动汉化与显示 HUD，随时可一键无损还原。"
+    "settings.shortcut.guide_body": "Antigravity 2.33.0+ 默认关闭远程调试端口。授权后 GravityBox 将先备份您的桌面/开始菜单快捷方式，再附加 --remote-debugging-port=0，以后直接双击官方图标即可自动汉化与显示 HUD，随时可一键无损还原。",
+    "settings.follow_launch.title": "打开 Antigravity 时自动启动 GravityBox",
+    "settings.follow_launch.subtitle": "自动接管桌面/开始菜单/任务栏快捷方式，双击 Antigravity 图标时静默拉起 GravityBox（保留官方图标，不修改官方程序，随时一键还原；仅对快捷方式启动生效）",
+    "settings.sync_lifecycle.subtitle_win": "Antigravity 关闭后自动停止本地服务并退出 GravityBox；与上方开关配合可实现零后台常驻",
+    "settings.shortcut.mode_companion": "联动自启",
+    "settings.shortcut.mode_debug_port": "仅调试参数",
+    "settings.shortcut.mode_official": "未配置",
+    "settings.shortcut.mode_resync": "需重新同步",
+    "settings.shortcut.btn_apply_companion": "启用联动自启（推荐）",
+    "settings.shortcut.btn_apply_debug_only": "仅补调试参数",
+    "settings.shortcut.col_mode": "当前模式",
+    "settings.shortcut.col_target_args": "目标与参数",
+    "settings.shortcut.resync_notice": "检测到部分快捷方式路径变化或被 Antigravity 更新重置，点击管理一键重新同步"
   },
   "backend": {
     "status.starting": "正在连接本机服务…",

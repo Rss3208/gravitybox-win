@@ -201,4 +201,144 @@ public sealed class SettingsTests : IDisposable
             });
         }
     }
+
+    [Fact]
+    public async Task SettingsViewModel_FollowAntigravityLaunch_CoversEnableDisableRollbackRestoreAndDrift()
+    {
+        string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var config = new ConfigurationStore(_tempRoot);
+        var l10n = new L10nService(Path.Combine(repoRoot, "assets", "i18n"));
+        using var lifecycle = new LifecycleSyncService();
+        var bridge = new CompanionSettingsBridge();
+        string fakeGbExe = @"C:\Programs\GravityBox\GravityBox.exe";
+        var vm = new SettingsViewModel(bridge, config, l10n, lifecycle, companionExePath: fakeGbExe);
+
+        // 1. 开启联动自启：发送 mode=companion + companionExePath，并持久化
+        bridge.ModeToReport = "companion";
+        await vm.SetFollowAntigravityLaunchAsync(true);
+        Assert.Equal("companion", bridge.LastApplyMode);
+        Assert.Equal(fakeGbExe, bridge.LastApplyCompanionExePath);
+        Assert.Equal(fakeGbExe, bridge.LastScanCompanionExePath);
+        Assert.True(vm.FollowAntigravityLaunch);
+        Assert.True(config.Value.FollowAntigravityLaunch);
+        Assert.Null(vm.ErrorBanner);
+        Assert.Equal("联动自启", vm.Shortcuts[0].ModeDisplayText);
+        Assert.Contains("1 个联动自启", vm.ShortcutsSummaryText);
+
+        // 2. 漂移检测：companionExeStale 或 hostResetDetected 提示重新同步
+        bridge.StaleToReport = true;
+        await vm.ScanShortcutsAsync();
+        Assert.Equal("需重新同步", vm.Shortcuts[0].ModeDisplayText);
+        Assert.Contains("重新同步", vm.ShortcutsSummaryText);
+        bridge.StaleToReport = false;
+
+        bridge.HostResetToReport = true;
+        bridge.ModeToReport = "official";
+        await vm.ScanShortcutsAsync();
+        Assert.Equal("需重新同步", vm.Shortcuts[0].ModeDisplayText);
+        Assert.Contains("重新同步", vm.ShortcutsSummaryText);
+        bridge.HostResetToReport = false;
+
+        // 3. 关闭联动开关：平滑退回 debug-port
+        bridge.ModeToReport = "debug-port";
+        await vm.SetFollowAntigravityLaunchAsync(false);
+        Assert.Equal("debug-port", bridge.LastApplyMode);
+        Assert.False(vm.FollowAntigravityLaunch);
+        Assert.False(config.Value.FollowAntigravityLaunch);
+
+        // 4. 0 快捷方式匹配时回滚开关并给出 ErrorBanner
+        bridge.UpdatedCountToReturn = 0;
+        bridge.SkippedCountToReturn = 0;
+        await vm.SetFollowAntigravityLaunchAsync(true);
+        Assert.False(vm.FollowAntigravityLaunch);
+        Assert.False(config.Value.FollowAntigravityLaunch);
+        Assert.False(string.IsNullOrWhiteSpace(vm.ErrorBanner));
+
+        // 5. 还原全部时同步复位 FollowAntigravityLaunch
+        bridge.UpdatedCountToReturn = 1;
+        bridge.ModeToReport = "companion";
+        await vm.SetFollowAntigravityLaunchAsync(true);
+        Assert.True(vm.FollowAntigravityLaunch);
+
+        bridge.ModeToReport = "official";
+        await vm.RestoreAllShortcutsAsync();
+        Assert.False(vm.FollowAntigravityLaunch);
+        Assert.False(config.Value.FollowAntigravityLaunch);
+    }
+
+    private sealed class CompanionSettingsBridge : IBackendBridge
+    {
+        public string? LastScanCompanionExePath { get; private set; }
+        public string? LastApplyMode { get; private set; }
+        public string? LastApplyCompanionExePath { get; private set; }
+        public string ModeToReport { get; set; } = "official";
+        public bool StaleToReport { get; set; }
+        public bool HostResetToReport { get; set; }
+        public int UpdatedCountToReturn { get; set; } = 1;
+        public int SkippedCountToReturn { get; set; }
+
+        public string StateDir => string.Empty;
+        public string PipeName => "stub";
+        public bool IsOwnedProcessRunning => true;
+        public int? OwnedPid => 105;
+        public string? PreferredLocale { get; set; } = "zh-Hans";
+        public event Action<string>? OnExit { add { } remove { } }
+        public Task LaunchAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public Task<JsonObject> SendAsync(string command, JsonObject? parameters = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+        {
+            switch (command)
+            {
+                case "shortcut_scan":
+                    LastScanCompanionExePath = parameters?["companionExePath"].AsString();
+                    return Task.FromResult(new JsonObject
+                    {
+                        ["ok"] = true,
+                        ["shortcuts"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["path"] = @"Desktop\Antigravity.lnk",
+                                ["location"] = "desktop",
+                                ["name"] = "Antigravity",
+                                ["targetPath"] = @"C:\Programs\Antigravity\Antigravity.exe",
+                                ["arguments"] = "--reuse-window",
+                                ["hasDebugPort"] = ModeToReport == "debug-port",
+                                ["hasBackup"] = ModeToReport != "official" || HostResetToReport,
+                                ["mode"] = ModeToReport,
+                                ["isCompanionLaunch"] = ModeToReport == "companion",
+                                ["companionExeStale"] = StaleToReport,
+                                ["hostResetDetected"] = HostResetToReport,
+                            },
+                        },
+                    });
+                case "shortcut_apply":
+                    LastApplyMode = parameters?["mode"].AsString();
+                    LastApplyCompanionExePath = parameters?["companionExePath"].AsString();
+                    var updated = new JsonArray();
+                    for (int i = 0; i < UpdatedCountToReturn; i++) updated.Add(@"Desktop\Antigravity.lnk");
+                    var skipped = new JsonArray();
+                    for (int i = 0; i < SkippedCountToReturn; i++) skipped.Add(@"Desktop\Antigravity.lnk");
+                    return Task.FromResult(new JsonObject
+                    {
+                        ["ok"] = true,
+                        ["updated"] = updated,
+                        ["skipped"] = skipped,
+                        ["failed"] = new JsonArray(),
+                    });
+                case "shortcut_restore":
+                    return Task.FromResult(new JsonObject
+                    {
+                        ["ok"] = true,
+                        ["restored"] = new JsonArray { @"Desktop\Antigravity.lnk" },
+                        ["skipped"] = new JsonArray(),
+                        ["failed"] = new JsonArray(),
+                    });
+                default:
+                    return Task.FromResult(new JsonObject { ["ok"] = true });
+            }
+        }
+    }
 }
