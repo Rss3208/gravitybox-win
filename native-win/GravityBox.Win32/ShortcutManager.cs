@@ -15,7 +15,11 @@ public sealed record ShortcutEntryInfo(
     string TargetPath,
     string Arguments,
     string WorkingDirectory,
-    bool HasDebugPort
+    bool HasDebugPort,
+    string IconPath = "",
+    int IconIndex = 0,
+    bool IsCompanionLaunch = false,
+    string CompanionTargetPath = ""
 );
 
 public static class ShortcutManager
@@ -111,21 +115,29 @@ public static class ShortcutManager
                     continue;
                 }
 
+                bool matchesOfficialDirect;
+                bool matchesCompanion = inspected.IsCompanionLaunch
+                    && CompanionLaunchHelper.IsOfficialAntigravityExePathFormat(inspected.CompanionTargetPath);
+
                 if (normalizedOfficialExe != null)
                 {
                     string targetNorm = NormalizePath(inspected.TargetPath);
-                    if (!string.Equals(targetNorm, normalizedOfficialExe, StringComparison.OrdinalIgnoreCase))
+                    matchesOfficialDirect = string.Equals(targetNorm, normalizedOfficialExe, StringComparison.OrdinalIgnoreCase);
+                    if (matchesCompanion)
                     {
-                        continue;
+                        string companionTargetNorm = NormalizePath(inspected.CompanionTargetPath);
+                        matchesCompanion = string.Equals(companionTargetNorm, normalizedOfficialExe, StringComparison.OrdinalIgnoreCase);
                     }
                 }
                 else
                 {
                     string targetFileName = Path.GetFileName(inspected.TargetPath ?? string.Empty);
-                    if (!string.Equals(targetFileName, "Antigravity.exe", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
+                    matchesOfficialDirect = string.Equals(targetFileName, CompanionLaunchHelper.OfficialExecutableName, StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (!matchesOfficialDirect && !matchesCompanion)
+                {
+                    continue;
                 }
 
                 results.Add(inspected);
@@ -167,6 +179,11 @@ public static class ShortcutManager
             link.GetWorkingDirectory(workDirSb, workDirSb.Capacity);
             string workingDir = workDirSb.ToString();
 
+            var iconSb = new StringBuilder(1024);
+            link.GetIconLocation(iconSb, iconSb.Capacity, out int iconIndex);
+            string iconPath = iconSb.ToString();
+
+            var companion = CompanionLaunchHelper.ParseShortcutCompanionTarget(targetPath, arguments);
             string name = Path.GetFileNameWithoutExtension(lnkPath);
             bool hasDebugPort = DebugPortRegex.IsMatch(arguments ?? string.Empty);
 
@@ -177,7 +194,11 @@ public static class ShortcutManager
                 TargetPath: targetPath,
                 Arguments: arguments ?? string.Empty,
                 WorkingDirectory: workingDir ?? string.Empty,
-                HasDebugPort: hasDebugPort
+                HasDebugPort: hasDebugPort,
+                IconPath: iconPath ?? string.Empty,
+                IconIndex: iconIndex,
+                IsCompanionLaunch: companion.IsCompanion,
+                CompanionTargetPath: companion.TargetPath
             );
         }
         catch
@@ -246,9 +267,25 @@ public static class ShortcutManager
 
     public static void SetShortcutArguments(string lnkPath, string newArguments)
     {
+        UpdateShortcut(lnkPath, arguments: newArguments ?? string.Empty);
+    }
+
+    public static void UpdateShortcut(
+        string lnkPath,
+        string? targetPath = null,
+        string? arguments = null,
+        string? workingDirectory = null,
+        string? iconPath = null,
+        int? iconIndex = null)
+    {
         if (string.IsNullOrWhiteSpace(lnkPath) || !File.Exists(lnkPath))
         {
             throw new FileNotFoundException("Shortcut file not found.", lnkPath);
+        }
+
+        if (targetPath != null && string.IsNullOrWhiteSpace(targetPath))
+        {
+            throw new ArgumentException("Target path cannot be empty.", nameof(targetPath));
         }
 
         string fullLnk = Path.GetFullPath(lnkPath);
@@ -259,7 +296,56 @@ public static class ShortcutManager
             var link = (IShellLinkW)comObj;
             var persist = (IPersistFile)comObj;
             persist.Load(fullLnk, (int)STGM_READWRITE);
-            link.SetArguments(newArguments ?? string.Empty);
+
+            if (targetPath != null)
+            {
+                string? preservedWorkDir = null;
+                if (workingDirectory == null)
+                {
+                    var workDirSb = new StringBuilder(1024);
+                    link.GetWorkingDirectory(workDirSb, workDirSb.Capacity);
+                    preservedWorkDir = workDirSb.ToString();
+                }
+
+                (string IconPath, int IconIndex)? preservedIcon = null;
+                if (iconPath == null && !iconIndex.HasValue)
+                {
+                    var iconSb = new StringBuilder(1024);
+                    link.GetIconLocation(iconSb, iconSb.Capacity, out int currentIconIdx);
+                    preservedIcon = (iconSb.ToString(), currentIconIdx);
+                }
+
+                link.SetPath(Path.GetFullPath(targetPath));
+
+                // Windows IShellLinkW.SetPath auto-updates WorkingDirectory (and may touch icon metadata)
+                if (preservedWorkDir != null)
+                {
+                    link.SetWorkingDirectory(preservedWorkDir);
+                }
+                if (preservedIcon.HasValue)
+                {
+                    link.SetIconLocation(preservedIcon.Value.IconPath, preservedIcon.Value.IconIndex);
+                }
+            }
+            if (arguments != null)
+            {
+                link.SetArguments(arguments);
+            }
+            if (workingDirectory != null)
+            {
+                link.SetWorkingDirectory(workingDirectory);
+            }
+            if (iconPath != null)
+            {
+                link.SetIconLocation(iconPath, iconIndex ?? 0);
+            }
+            else if (iconIndex.HasValue)
+            {
+                var currentIconSb = new StringBuilder(1024);
+                link.GetIconLocation(currentIconSb, currentIconSb.Capacity, out _);
+                link.SetIconLocation(currentIconSb.ToString(), iconIndex.Value);
+            }
+
             persist.Save(fullLnk, true);
         }
         finally
@@ -333,7 +419,8 @@ public static class ShortcutManager
     {
         return (entry.Name?.Contains("Insiders", StringComparison.OrdinalIgnoreCase) ?? false)
             || (entry.TargetPath?.Contains("Insiders", StringComparison.OrdinalIgnoreCase) ?? false)
-            || (entry.Path?.Contains("Insiders", StringComparison.OrdinalIgnoreCase) ?? false);
+            || (entry.Path?.Contains("Insiders", StringComparison.OrdinalIgnoreCase) ?? false)
+            || (entry.CompanionTargetPath?.Contains("Insiders", StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
     private static string NormalizePath(string rawPath)

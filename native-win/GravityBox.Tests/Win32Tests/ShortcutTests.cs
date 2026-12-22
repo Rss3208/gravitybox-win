@@ -211,4 +211,115 @@ public class ShortcutTests
             try { Directory.Delete(baseTemp, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    [Trait("Category", "Win32Shortcut")]
+    public void ShortcutManager_UpdateShortcutPreservesIconAndScansCompanionOnly()
+    {
+        string baseTemp = Path.Combine(Path.GetTempPath(), $"gb-lnk-comp-{Guid.NewGuid():N}");
+        string appDir = Path.Combine(baseTemp, "Programs", "Antigravity");
+        string gbDir = Path.Combine(baseTemp, "Programs", "GravityBox");
+        string desktopDir = Path.Combine(baseTemp, "Desktop");
+        Directory.CreateDirectory(appDir);
+        Directory.CreateDirectory(gbDir);
+        Directory.CreateDirectory(desktopDir);
+
+        string officialExe = Path.Combine(appDir, "Antigravity.exe");
+        string gbExe = Path.Combine(gbDir, "GravityBox.exe");
+        File.WriteAllText(officialExe, "MZ-AG");
+        File.WriteAllText(gbExe, "MZ-GB");
+
+        string agLnk = Path.Combine(desktopDir, "Antigravity.lnk");
+        string gbSelfLnk = Path.Combine(desktopDir, "GravityBox.lnk");
+        string insidersCompanionLnk = Path.Combine(desktopDir, "Antigravity - Insiders.lnk");
+        string insidersDir = Path.Combine(baseTemp, "Programs", "Antigravity - Insiders");
+        Directory.CreateDirectory(insidersDir);
+        string insidersExe = Path.Combine(insidersDir, "Antigravity.exe");
+        File.WriteAllText(insidersExe, "MZ-INS");
+
+        try
+        {
+            // 创建空 IconLocation 的原生 Antigravity 快捷方式
+            ShortcutManager.CreateShortcut(
+                lnkPath: agLnk,
+                targetPath: officialExe,
+                arguments: "--reuse-window",
+                workingDirectory: appDir);
+
+            // 创建 GravityBox 自身快捷方式（不得被扫描）
+            ShortcutManager.CreateShortcut(
+                lnkPath: gbSelfLnk,
+                targetPath: gbExe,
+                arguments: "--minimized",
+                workingDirectory: gbDir);
+
+            // 创建恶意/Insiders 联动快捷方式（不得被扫描）
+            ShortcutManager.CreateShortcut(
+                lnkPath: insidersCompanionLnk,
+                targetPath: gbExe,
+                arguments: $"--launch-antigravity --target \"{insidersExe}\" --",
+                workingDirectory: insidersDir);
+
+            var initial = ShortcutManager.InspectShortcut(agLnk, "desktop");
+            Assert.NotNull(initial);
+            Assert.Equal(string.Empty, initial!.IconPath);
+            Assert.Equal(0, initial.IconIndex);
+            Assert.False(initial.IsCompanionLaunch);
+
+            // 切换到联动模式：若原图标为空，显式锁定为官方 Antigravity.exe,0
+            string companionArgs = CompanionLaunchHelper.BuildCompanionShortcutArguments(officialExe, initial.Arguments);
+            ShortcutManager.UpdateShortcut(
+                lnkPath: agLnk,
+                targetPath: gbExe,
+                arguments: companionArgs,
+                iconPath: officialExe,
+                iconIndex: 0);
+
+            var companion = ShortcutManager.InspectShortcut(agLnk, "desktop");
+            Assert.NotNull(companion);
+            Assert.Equal(gbExe, companion!.TargetPath, ignoreCase: true);
+            Assert.Equal(companionArgs, companion.Arguments);
+            Assert.Equal(appDir, companion.WorkingDirectory, ignoreCase: true);
+            Assert.Equal(officialExe, companion.IconPath, ignoreCase: true);
+            Assert.Equal(0, companion.IconIndex);
+            Assert.True(companion.IsCompanionLaunch);
+            Assert.Equal(officialExe, companion.CompanionTargetPath, ignoreCase: true);
+
+            // ScanShortcuts 应识别联动后的 Antigravity.lnk，排除 GravityBox.lnk 与 Insiders
+            var scannedWithTarget = ShortcutManager.ScanShortcuts(
+                officialExePath: officialExe,
+                customSearchRoots: new[] { (desktopDir, "desktop") });
+            Assert.Single(scannedWithTarget);
+            Assert.Equal(agLnk, scannedWithTarget[0].Path);
+            Assert.True(scannedWithTarget[0].IsCompanionLaunch);
+
+            var scannedNoTarget = ShortcutManager.ScanShortcuts(
+                officialExePath: null,
+                customSearchRoots: new[] { (desktopDir, "desktop") });
+            Assert.Single(scannedNoTarget);
+            Assert.Equal(agLnk, scannedNoTarget[0].Path);
+
+            // 完整还原回原生状态（含空图标继承）
+            ShortcutManager.UpdateShortcut(
+                lnkPath: agLnk,
+                targetPath: officialExe,
+                arguments: "--reuse-window",
+                workingDirectory: appDir,
+                iconPath: string.Empty,
+                iconIndex: 0);
+
+            var restored = ShortcutManager.InspectShortcut(agLnk, "desktop");
+            Assert.NotNull(restored);
+            Assert.Equal(officialExe, restored!.TargetPath, ignoreCase: true);
+            Assert.Equal("--reuse-window", restored.Arguments);
+            Assert.Equal(appDir, restored.WorkingDirectory, ignoreCase: true);
+            Assert.Equal(string.Empty, restored.IconPath);
+            Assert.Equal(0, restored.IconIndex);
+            Assert.False(restored.IsCompanionLaunch);
+        }
+        finally
+        {
+            try { Directory.Delete(baseTemp, recursive: true); } catch { }
+        }
+    }
 }
