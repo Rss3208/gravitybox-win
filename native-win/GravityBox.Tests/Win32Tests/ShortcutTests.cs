@@ -89,4 +89,126 @@ public class ShortcutTests
         Assert.NotEmpty(locales);
         Assert.All(locales, loc => Assert.False(string.IsNullOrWhiteSpace(loc)));
     }
+
+    [Fact]
+    [Trait("Category", "Win32Shortcut")]
+    public void CompanionLaunchHelper_ParsesProcessArgsAndPreservesCjkSpacesAndDroppedPaths()
+    {
+        var parsed = CompanionLaunchHelper.ParseProcessArgs(new[]
+        {
+            "--launch-antigravity",
+            "--target",
+            @"C:\Program Files\Antigravity 正式版\Antigravity.exe",
+            "--",
+            "--reuse-window",
+            @"D:\工作 目录\My Project 空格"
+        });
+
+        Assert.True(parsed.IsCompanionLaunch);
+        Assert.Equal(@"C:\Program Files\Antigravity 正式版\Antigravity.exe", parsed.ExplicitTargetPath);
+        Assert.Equal(new[] { "--reuse-window", @"D:\工作 目录\My Project 空格" }, parsed.PassthroughArgs);
+
+        var nonCompanion = CompanionLaunchHelper.ParseProcessArgs(new[] { "--minimized" });
+        Assert.False(nonCompanion.IsCompanionLaunch);
+        Assert.Null(nonCompanion.ExplicitTargetPath);
+        Assert.Empty(nonCompanion.PassthroughArgs);
+
+        var launchArgs = CompanionLaunchHelper.BuildAntigravityLaunchArgs(parsed.PassthroughArgs);
+        Assert.Equal(
+            new[] { "--reuse-window", @"D:\工作 目录\My Project 空格", "--remote-debugging-port=0" },
+            launchArgs);
+
+        var existingPortArgs = CompanionLaunchHelper.BuildAntigravityLaunchArgs(new[] { "--remote-debugging-port=9222", "--reuse-window" });
+        Assert.Equal(new[] { "--remote-debugging-port=9222", "--reuse-window" }, existingPortArgs);
+    }
+
+    [Fact]
+    [Trait("Category", "Win32Shortcut")]
+    public void CompanionLaunchHelper_ParsesShortcutTargetQuotedAndUnquoted()
+    {
+        string gbExe = @"C:\Program Files\GravityBox\GravityBox.exe";
+        string agExe = @"C:\Users\Demo User\AppData\Local\Programs\Antigravity\Antigravity.exe";
+
+        var quoted = CompanionLaunchHelper.ParseShortcutCompanionTarget(
+            gbExe,
+            $"--launch-antigravity --target \"{agExe}\" -- --reuse-window");
+        Assert.True(quoted.IsCompanion);
+        Assert.Equal(agExe, quoted.TargetPath);
+
+        string unquotedAgExe = @"C:\Antigravity\Antigravity.exe";
+        var unquoted = CompanionLaunchHelper.ParseShortcutCompanionTarget(
+            gbExe,
+            $"--launch-antigravity --target {unquotedAgExe} --");
+        Assert.True(unquoted.IsCompanion);
+        Assert.Equal(unquotedAgExe, unquoted.TargetPath);
+
+        var equalsForm = CompanionLaunchHelper.ParseShortcutCompanionTarget(
+            gbExe,
+            $"--launch-antigravity --target=\"{agExe}\" --");
+        Assert.True(equalsForm.IsCompanion);
+        Assert.Equal(agExe, equalsForm.TargetPath);
+
+        // 普通 GravityBox 快捷方式无 --launch-antigravity，不得误判
+        var plainGravityBox = CompanionLaunchHelper.ParseShortcutCompanionTarget(gbExe, "--minimized");
+        Assert.False(plainGravityBox.IsCompanion);
+
+        // 目标不是 GravityBox.exe 时不得误判
+        var otherExe = CompanionLaunchHelper.ParseShortcutCompanionTarget(
+            agExe,
+            $"--launch-antigravity --target \"{agExe}\"");
+        Assert.False(otherExe.IsCompanion);
+    }
+
+    [Fact]
+    [Trait("Category", "Win32Shortcut")]
+    public void CompanionLaunchHelper_RejectsUnsafeTargetsAndBuildsBoundedArguments()
+    {
+        string baseTemp = Path.Combine(Path.GetTempPath(), $"gb-helper-{Guid.NewGuid():N}");
+        string appDir = Path.Combine(baseTemp, "Antigravity");
+        string insidersDir = Path.Combine(baseTemp, "Antigravity - Insiders");
+        Directory.CreateDirectory(appDir);
+        Directory.CreateDirectory(insidersDir);
+
+        string officialExe = Path.Combine(appDir, "Antigravity.exe");
+        string fakeCmd = Path.Combine(appDir, "cmd.exe");
+        string insidersExe = Path.Combine(insidersDir, "Antigravity.exe");
+        File.WriteAllText(officialExe, "MZ");
+        File.WriteAllText(fakeCmd, "MZ");
+        File.WriteAllText(insidersExe, "MZ");
+
+        try
+        {
+            Assert.True(CompanionLaunchHelper.ValidateOfficialAntigravityExe(officialExe));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(fakeCmd));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(insidersExe));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(@"\\server\share\Antigravity.exe"));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(@"\\?\UNC\server\share\Antigravity.exe"));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(@"relative\Antigravity.exe"));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(Path.Combine(appDir, "..", "Antigravity", "Antigravity.exe")));
+            Assert.False(CompanionLaunchHelper.ValidateOfficialAntigravityExe(Path.Combine(baseTemp, "missing", "Antigravity.exe")));
+
+            string built = CompanionLaunchHelper.BuildCompanionShortcutArguments(
+                officialExe,
+                "--reuse-window --remote-debugging-port=0");
+            Assert.Equal($"--launch-antigravity --target \"{officialExe}\" -- --reuse-window", built);
+
+            string builtEmpty = CompanionLaunchHelper.BuildCompanionShortcutArguments(officialExe, "--remote-debugging-port=0");
+            Assert.Equal($"--launch-antigravity --target \"{officialExe}\" --", builtEmpty);
+
+            string tooLongArgs = "--flag " + new string('a', 910);
+            Assert.Throws<InvalidOperationException>(() =>
+                CompanionLaunchHelper.BuildCompanionShortcutArguments(officialExe, tooLongArgs));
+
+            Assert.Throws<ArgumentException>(() =>
+                CompanionLaunchHelper.BuildCompanionShortcutArguments(fakeCmd, ""));
+            Assert.Throws<ArgumentException>(() =>
+                CompanionLaunchHelper.BuildCompanionShortcutArguments(insidersExe, ""));
+            Assert.Throws<ArgumentException>(() =>
+                CompanionLaunchHelper.BuildCompanionShortcutArguments(@"\\server\share\Antigravity.exe", ""));
+        }
+        finally
+        {
+            try { Directory.Delete(baseTemp, recursive: true); } catch { }
+        }
+    }
 }
