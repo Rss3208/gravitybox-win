@@ -55,13 +55,18 @@ public static class Program
 
     private static int RestoreBackedUpShortcutsFromCli()
     {
+        string stateDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GravityBox");
+        string backupFile = Path.Combine(stateDir, "shortcut-backups.json");
+        return RestoreBackedUpShortcutsFromFile(backupFile);
+    }
+
+    public static int RestoreBackedUpShortcutsFromFile(string backupFile)
+    {
         try
         {
-            string stateDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "GravityBox");
-            string backupFile = Path.Combine(stateDir, "shortcut-backups.json");
-            if (!File.Exists(backupFile))
+            if (string.IsNullOrWhiteSpace(backupFile) || !File.Exists(backupFile))
             {
                 return 0;
             }
@@ -71,16 +76,79 @@ public static class Program
             {
                 foreach (var entry in entries.EnumerateArray())
                 {
-                    string? lnkPath = entry.TryGetProperty("path", out var p) ? p.GetString() : null;
-                    string origArgs = entry.TryGetProperty("originalArguments", out var oa) ? (oa.GetString() ?? string.Empty) : string.Empty;
-                    if (!string.IsNullOrWhiteSpace(lnkPath) && File.Exists(lnkPath))
+                    if (entry.ValueKind != JsonValueKind.Object) continue;
+                    string? lnkPath = entry.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(lnkPath) || !File.Exists(lnkPath)) continue;
+                    if (lnkPath.Contains("Insiders", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    string mode = entry.TryGetProperty("mode", out var modeProp) && modeProp.ValueKind == JsonValueKind.String
+                        ? (modeProp.GetString() ?? string.Empty)
+                        : string.Empty;
+                    string? origTargetRaw = entry.TryGetProperty("originalTargetPath", out var ot) && ot.ValueKind == JsonValueKind.String
+                        ? ot.GetString()
+                        : (entry.TryGetProperty("targetPath", out var tp) && tp.ValueKind == JsonValueKind.String ? tp.GetString() : null);
+
+                    string? targetToRestore = null;
+                    if (!string.IsNullOrWhiteSpace(origTargetRaw))
                     {
-                        try { ShortcutManager.SetShortcutArguments(lnkPath, origArgs); } catch { }
+                        if (CompanionLaunchHelper.ValidateShortcutTargetExe(origTargetRaw, out string validTarget, out _)
+                            && string.Equals(Path.GetFileName(validTarget), CompanionLaunchHelper.OfficialExecutableName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            targetToRestore = validTarget;
+                        }
+                        else if (string.Equals(mode, "companion", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // Refuse to strip companion args without a safe official targetPath to restore
+                            continue;
+                        }
+                    }
+                    else if (string.Equals(mode, "companion", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string origArgs = entry.TryGetProperty("originalArguments", out var oa) && oa.ValueKind == JsonValueKind.String
+                        ? (oa.GetString() ?? string.Empty)
+                        : string.Empty;
+
+                    string? origWorkDir = entry.TryGetProperty("originalWorkingDirectory", out var owd) && owd.ValueKind == JsonValueKind.String
+                        ? owd.GetString()
+                        : null;
+
+                    string? origIconPath = entry.TryGetProperty("originalIconPath", out var oip) && oip.ValueKind == JsonValueKind.String
+                        ? oip.GetString()
+                        : null;
+                    int? origIconIndex = null;
+                    if (origIconPath != null)
+                    {
+                        origIconIndex = entry.TryGetProperty("originalIconIndex", out var oii)
+                            && oii.ValueKind == JsonValueKind.Number
+                            && oii.TryGetInt32(out int parsedIdx)
+                            ? parsedIdx
+                            : 0;
+                    }
+
+                    try
+                    {
+                        ShortcutManager.UpdateShortcut(
+                            lnkPath: lnkPath,
+                            targetPath: targetToRestore,
+                            arguments: origArgs,
+                            workingDirectory: origWorkDir,
+                            iconPath: origIconPath,
+                            iconIndex: origIconIndex);
+                    }
+                    catch
+                    {
+                        // Best effort per shortcut during uninstall
                     }
                 }
             }
 
-            File.WriteAllText(backupFile, "{\"schema\":1,\"updatedAt\":\"" + DateTime.UtcNow.ToString("O") + "\",\"entries\":[]}\n", Encoding.UTF8);
+            File.WriteAllText(
+                backupFile,
+                "{\"schema\":2,\"updatedAt\":\"" + DateTime.UtcNow.ToString("O") + "\",\"entries\":[]}\n",
+                Encoding.UTF8);
         }
         catch
         {
@@ -285,6 +353,10 @@ public static class Program
                         arguments = s.Arguments,
                         workingDirectory = s.WorkingDirectory,
                         hasDebugPort = s.HasDebugPort,
+                        iconPath = s.IconPath,
+                        iconIndex = s.IconIndex,
+                        isCompanionLaunch = s.IsCompanionLaunch,
+                        companionTargetPath = s.CompanionTargetPath,
                     })
                     .ToArray();
                 return new { ok = true, shortcuts };
@@ -306,6 +378,10 @@ public static class Program
                     arguments = s.Arguments,
                     workingDirectory = s.WorkingDirectory,
                     hasDebugPort = s.HasDebugPort,
+                    iconPath = s.IconPath,
+                    iconIndex = s.IconIndex,
+                    isCompanionLaunch = s.IsCompanionLaunch,
+                    companionTargetPath = s.CompanionTargetPath,
                 };
             }
 
@@ -314,6 +390,40 @@ public static class Program
                 string lnkPath = GetRequiredString(p, "path");
                 string arguments = GetOptionalString(p, "arguments") ?? string.Empty;
                 ShortcutManager.SetShortcutArguments(lnkPath, arguments);
+                return new { ok = true };
+            }
+
+            case "shortcut_update":
+            {
+                string lnkPath = GetRequiredString(p, "path");
+                if (lnkPath.Contains("Insiders", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException("Refusing to modify Insiders shortcut.");
+                }
+
+                string? rawTargetPath = GetOptionalString(p, "targetPath");
+                string? validatedTargetPath = null;
+                if (rawTargetPath != null)
+                {
+                    if (!CompanionLaunchHelper.ValidateShortcutTargetExe(rawTargetPath, out string validTarget, out string reason))
+                    {
+                        throw new ArgumentException($"Rejected shortcut targetPath: {reason}");
+                    }
+                    validatedTargetPath = validTarget;
+                }
+
+                string? arguments = GetOptionalString(p, "arguments");
+                string? workingDirectory = GetOptionalString(p, "workingDirectory");
+                string? iconPath = GetOptionalString(p, "iconPath");
+                int? iconIndex = GetOptionalInt(p, "iconIndex");
+
+                ShortcutManager.UpdateShortcut(
+                    lnkPath: lnkPath,
+                    targetPath: validatedTargetPath,
+                    arguments: arguments,
+                    workingDirectory: workingDirectory,
+                    iconPath: iconPath,
+                    iconIndex: iconIndex);
                 return new { ok = true };
             }
 
