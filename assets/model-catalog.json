@@ -1489,9 +1489,6 @@
     "MODEL_PLACEHOLDER_M681": "gemini-4-argon"
   },
   "activeModels": [
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
     "claude-opus-5-5",
     "claude-sonnet-5-5"
   ],
@@ -1518,8 +1515,8 @@
     "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite"
   ],
-  "pricingVersion": "2026-12-10-r1",
-  "pricingUpdatedAt": "2026-12-10T06:30:00Z",
+  "pricingVersion": "2026-12-22",
+  "pricingUpdatedAt": "2026-12-22T03:09:41Z",
   "capacities": {
     "gemini-3.8-flash": 200000,
     "gemini-3.8-flash-n": 200000,
