@@ -50,6 +50,8 @@ export interface VerifiedBundleInfo {
   legacyPatch: boolean;
 }
 
+export type ShortcutLaunchMode = 'official' | 'debug-port' | 'companion';
+
 export interface ShortcutEntry {
   path: string;
   location: 'desktop' | 'start-menu' | 'taskbar' | 'custom';
@@ -59,6 +61,13 @@ export interface ShortcutEntry {
   workingDirectory?: string;
   hasDebugPort: boolean;
   hasBackup: boolean;
+  mode?: ShortcutLaunchMode;
+  iconPath?: string;
+  iconIndex?: number;
+  isCompanionLaunch?: boolean;
+  companionTargetPath?: string;
+  companionExeStale?: boolean;
+  hostResetDetected?: boolean;
 }
 
 export interface ShortcutApplyResult {
@@ -119,7 +128,16 @@ export interface PlatformAdapter {
   createKeychainAdapter(): KeychainAdapter;
 
   // Windows 扩展
-  scanAntigravityShortcuts?(officialExePath?: string, stateDir?: string): Promise<ShortcutEntry[]>;
-  applyShortcutDebugPort?(paths: string[] | undefined, stateDir: string, officialExePath?: string): Promise<ShortcutApplyResult>;
+  scanAntigravityShortcuts?(
+    officialExePath?: string,
+    stateDir?: string,
+    companionExePath?: string
+  ): Promise<ShortcutEntry[]>;
+  applyShortcutDebugPort?(
+    paths: string[] | undefined,
+    stateDir: string,
+    officialExePath?: string,
+    options?: { mode?: 'debug-port' | 'companion'; companionExePath?: string }
+  ): Promise<ShortcutApplyResult>;
   restoreShortcutDebugPort?(stateDir: string, paths?: string[]): Promise<ShortcutRestoreResult>;
 }
